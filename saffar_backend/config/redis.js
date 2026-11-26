@@ -1,12 +1,16 @@
 const { createClient } = require("redis");
 
-const redisClient = createClient({
-  socket: {
-    host: process.env.REDIS_HOST || "127.0.0.1",
-    port: Number(process.env.REDIS_PORT || 6379),
-  },
-  password: process.env.REDIS_PASSWORD|| "redispass@123" ,
-});
+const redisClient = createClient(
+  process.env.REDIS_URL
+    ? { url: process.env.REDIS_URL }
+    : {
+        socket: {
+          host: process.env.REDIS_HOST || "127.0.0.1",
+          port: Number(process.env.REDIS_PORT || 6379),
+        },
+        password: process.env.REDIS_PASSWORD || "redispass@123",
+      }
+);
 
 redisClient.on("error", (error) => {
   console.error("Redis Error:", error);

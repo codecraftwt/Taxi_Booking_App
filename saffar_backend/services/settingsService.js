@@ -53,18 +53,19 @@ async function updateSetting(key, valueJson, description = null) {
 // Convenient getter for matching configuration
 async function getMatchingConfig() {
   return {
-    initialRadiusKm: await getSetting("matching.initial_radius_km", 2),
-    secondRadiusKm: await getSetting("matching.second_radius_km", 4),
-    thirdRadiusKm: await getSetting("matching.third_radius_km", 6),
+    initialRadiusKm: await getSetting("matching.initial_radius_km", 3),
+    secondRadiusKm: await getSetting("matching.second_radius_km", 5),
+    thirdRadiusKm: await getSetting("matching.third_radius_km", 8),
     maxRadiusKm: await getSetting("matching.max_radius_km", 10),
     batch1Size: await getSetting("matching.batch_1_size", 2),
     batch2Size: await getSetting("matching.batch_2_size", 3),
     batch3Size: await getSetting("matching.batch_3_size", 5),
-    initialOfferTimeoutSeconds: await getSetting("matching.initial_offer_timeout_seconds", 12),
-    subsequentOfferTimeoutSeconds: await getSetting("matching.subsequent_offer_timeout_seconds", 15),
+    offerExpirySeconds: await getSetting("matching.offer_expiry_seconds", 30),
+    initialOfferTimeoutSeconds: await getSetting("matching.offer_expiry_seconds", 30),
+    subsequentOfferTimeoutSeconds: await getSetting("matching.offer_expiry_seconds", 30),
     maxCandidatesPerBatch: await getSetting("matching.max_candidates_per_batch", 5),
     maxSearchDurationSeconds: await getSetting("matching.max_search_duration_seconds", 60),
-    commissionRate: await getSetting("pricing.commission_rate", 0.15),
+    commissionRate: await getSetting("pricing.commission_rate", 0.0),
     staleTimeoutSeconds: await getSetting("location.stale_timeout_seconds", 180),
   };
 }

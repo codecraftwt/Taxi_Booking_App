@@ -17,7 +17,9 @@ const {
 } = require("../../middlewares");
 
 router.post("/create_order", validateUserToken, createOrder);
+router.post("/create-order", validateUserToken, createOrder);
 router.post("/verify", validateUserToken, verifyPayment);
+router.post("/verify-payment", validateUserToken, verifyPayment);
 router.post("/cash", validateDriverToken, processCash);
 router.post("/wallet", validateUserToken, payWithInAppWallet);
 router.post("/webhook", handleWebhook);

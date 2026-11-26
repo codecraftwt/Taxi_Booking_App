@@ -30,35 +30,28 @@ async function startSequentialDispatch(rideId, rideData, pickupCoords) {
 
   const config = await settingsService.getMatchingConfig();
 
-  // Define progressive search & dispatch tiers
+  // Define progressive search & dispatch tiers (Round 1: 3km, Round 2: 5km, Round 3: 8km)
   const tiers = [
     {
       ring: 1,
-      radiusKm: config.initialRadiusKm || 2, // 2 km
-      batchSize: config.batch1Size || 2, // 2 drivers
-      timeoutSeconds: config.initialOfferTimeoutSeconds || 12, // 12 seconds
+      radiusKm: config.initialRadiusKm || 3, // 3 km
+      batchSize: config.batch1Size || 2, // closest 2 drivers
+      timeoutSeconds: config.offerExpirySeconds || config.initialOfferTimeoutSeconds || 15, // 15 seconds
       label: "ring_1",
     },
     {
       ring: 2,
-      radiusKm: config.secondRadiusKm || 4, // 4 km
-      batchSize: config.batch2Size || 3, // 3 drivers
-      timeoutSeconds: config.subsequentOfferTimeoutSeconds || 15, // 15 seconds
+      radiusKm: config.secondRadiusKm || 5, // 5 km
+      batchSize: config.batch2Size || 3, // next eligible drivers
+      timeoutSeconds: config.offerExpirySeconds || config.subsequentOfferTimeoutSeconds || 15, // 15 seconds
       label: "ring_2",
     },
     {
       ring: 3,
-      radiusKm: config.thirdRadiusKm || 6, // 6 km
-      batchSize: config.batch3Size || 5, // 5 drivers
-      timeoutSeconds: config.subsequentOfferTimeoutSeconds || 15, // 15 seconds
+      radiusKm: config.thirdRadiusKm || 8, // 8 km
+      batchSize: config.batch3Size || 5, // next eligible drivers
+      timeoutSeconds: config.offerExpirySeconds || config.subsequentOfferTimeoutSeconds || 15, // 15 seconds
       label: "ring_3",
-    },
-    {
-      ring: 4,
-      radiusKm: config.maxRadiusKm || 10, // 10 km max
-      batchSize: config.batch3Size || 5, // 5 drivers
-      timeoutSeconds: config.subsequentOfferTimeoutSeconds || 15, // 15 seconds
-      label: "ring_4",
     },
   ];
 
@@ -211,6 +204,7 @@ async function _executeTier(session) {
       fare: parseFloat(session.rideData.price || 135.0),
       expires_at: expiresAt.toISOString(),
       expires_in_seconds: tier.timeoutSeconds,
+      seconds_left: tier.timeoutSeconds,
     };
 
     emitNewRideRequest([candidate.driverId], socketPayload);
@@ -227,7 +221,7 @@ async function _executeTier(session) {
     try {
       await query(
         `UPDATE ride_offers 
-         SET status = 'EXPIRED', responded_at = (NOW() AT TIME ZONE 'UTC') 
+         SET status = 'EXPIRED', responded_at = NOW() 
          WHERE ride_id = $1 AND status = 'PENDING';`,
         [session.rideId]
       );
@@ -315,7 +309,7 @@ async function handleDriverRejection(rideId, driverId) {
   try {
     await query(
       `UPDATE ride_offers 
-       SET status = 'REJECTED', responded_at = (NOW() AT TIME ZONE 'UTC') 
+       SET status = 'REJECTED', responded_at = NOW() 
        WHERE ride_id = $1 AND driver_id = $2;`,
       [rideId, driverId]
     );
@@ -359,7 +353,7 @@ async function handleCustomerCancellation(rideId, reason = "Customer cancelled r
   try {
     await query(
       `UPDATE ride_offers 
-       SET status = 'CANCELLED', responded_at = (NOW() AT TIME ZONE 'UTC') 
+       SET status = 'CANCELLED', responded_at = NOW() 
        WHERE ride_id = $1 AND status = 'PENDING';`,
       [rideId]
     );
@@ -405,15 +399,15 @@ async function _finalizeNoDriversFound(session) {
   try {
     await query(
       `UPDATE rides 
-       SET status = 'no_drivers_found' 
-       WHERE id = $1 AND status = 'requested';`,
+       SET status = 'no_driver_available' 
+       WHERE id = $1 AND status IN ('requested', 'searching');`,
       [session.rideId]
     );
   } catch (_) {}
 
   emitNoDriversFound(session.userId, {
     ride_id: session.rideId,
-    status: "no_drivers_found",
+    status: "no_driver_available",
     message: "No nearby drivers available. Please try again.",
   });
 

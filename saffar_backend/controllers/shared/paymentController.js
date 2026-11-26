@@ -3,20 +3,30 @@ const paymentService = require("../../modules/payments/payment.service");
 const createOrder = async (req, res) => {
   try {
     const userId = req.user?.id || req.body?.user_id;
-    const { ride_id, amount_minor, method = "UPI", idempotency_key } = req.body;
+    const rideId = req.body.ride_id || req.body.rideId;
+    const method = req.body.method || "UPI";
+    const idempotencyKey = req.body.idempotency_key || req.body.idempotencyKey;
 
-    if (!ride_id || !amount_minor) {
+    let amountMinor = req.body.amount_minor;
+    if (!amountMinor && req.body.amount) {
+      amountMinor = Math.round(parseFloat(req.body.amount) * 100);
+    }
+    if (amountMinor) {
+      amountMinor = parseInt(amountMinor, 10);
+    }
+
+    if (!rideId) {
       return res.status(400).json({
-        error: { code: "EMPTY_PARAM", message: "ride_id and amount_minor are required." },
+        error: { code: "EMPTY_PARAM", message: "ride_id is required." },
       });
     }
 
     const result = await paymentService.createPaymentOrder({
-      rideId: ride_id,
+      rideId,
       userId,
-      amountMinor: parseInt(amount_minor, 10),
+      amountMinor,
       method,
-      idempotencyKey: idempotency_key,
+      idempotencyKey,
     });
 
     return res.status(200).json(result);
@@ -31,32 +41,30 @@ const createOrder = async (req, res) => {
 const verifyPayment = async (req, res) => {
   try {
     const userId = req.user?.id || req.body?.user_id;
-    const {
-      ride_id,
-      gateway_order_id,
-      gateway_payment_id,
-      gateway_signature,
-      method = "UPI",
-      idempotency_key,
-    } = req.body;
+    const rideId = req.body.ride_id || req.body.rideId;
+    const gatewayOrderId = req.body.gateway_order_id || req.body.order_id || req.body.razorpay_order_id;
+    const gatewayPaymentId = req.body.gateway_payment_id || req.body.payment_id || req.body.razorpay_payment_id;
+    const gatewaySignature = req.body.gateway_signature || req.body.signature || req.body.razorpay_signature;
+    const method = req.body.method || "UPI";
+    const idempotencyKey = req.body.idempotency_key || req.body.idempotencyKey;
 
-    if (!ride_id || !gateway_order_id || !gateway_payment_id || !gateway_signature) {
+    if (!rideId || !gatewayOrderId || !gatewayPaymentId || !gatewaySignature) {
       return res.status(400).json({
         error: {
           code: "EMPTY_PARAM",
-          message: "ride_id, gateway_order_id, gateway_payment_id and gateway_signature are required.",
+          message: "ride_id, order_id, payment_id and signature are required.",
         },
       });
     }
 
     const result = await paymentService.verifyAndCapturePayment({
-      rideId: ride_id,
+      rideId,
       userId,
-      gatewayOrderId: gateway_order_id,
-      gatewayPaymentId: gateway_payment_id,
-      gatewaySignature: gateway_signature,
+      gatewayOrderId,
+      gatewayPaymentId,
+      gatewaySignature,
       method,
-      idempotencyKey: idempotency_key,
+      idempotencyKey,
     });
 
     return res.status(200).json(result);

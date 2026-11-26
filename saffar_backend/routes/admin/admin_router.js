@@ -6,11 +6,10 @@ const {
   adminDriver,
   adminDocument,
   adminLiveTracking,
-  adminFare,
-  adminRide,
   adminFinance,
   adminCustomer,
   adminAudit,
+  adminSubscription,
 } = require("../../controllers/admin");
 
 const router = express.Router();
@@ -38,27 +37,28 @@ router.post("/documents/:documentId/verify", verifyAdminAuth, adminDocument.veri
 // 5. Live Tracking
 router.get("/tracking/live", verifyAdminAuth, adminLiveTracking.getLiveDrivers);
 
-// 6. Fare & Pricing Management
-router.get("/fares", verifyAdminAuth, adminFare.getFareConfigs);
-router.put("/fares/:category", verifyAdminAuth, requireRoles("super_admin", "operations_manager"), adminFare.updateFareConfig);
-
-// 7. Ride Management
-router.get("/rides", verifyAdminAuth, adminRide.getRides);
-router.get("/rides/:rideId", verifyAdminAuth, adminRide.getRideDetails);
-router.post("/rides/:rideId/cancel", verifyAdminAuth, adminRide.cancelRideByAdmin);
-
-// 8. Finance & Settlements
+// 6. Finance & Settlements
 router.get("/finance/overview", verifyAdminAuth, adminFinance.getFinancialOverview);
 router.get("/finance/settlements", verifyAdminAuth, adminFinance.getDriverSettlements);
 
-// 9. Customer Management
+// 7. Customer Management
 router.get("/customers", verifyAdminAuth, adminCustomer.getCustomers);
 router.get("/customers/:customerId", verifyAdminAuth, adminCustomer.getCustomerDetails);
 
-// 10. Audit Logs & Staff Management
+// 8. Audit Logs & Staff Management
 router.get("/audit-logs", verifyAdminAuth, adminAudit.getAuditLogs);
 router.get("/staff", verifyAdminAuth, requireRoles("super_admin"), adminAudit.getAdminUsers);
 router.post("/staff", verifyAdminAuth, requireRoles("super_admin"), adminAudit.createAdminUser);
+
+// 9. Driver Subscription Management
+router.get("/subscriptions", verifyAdminAuth, adminSubscription.getSubscriptions);
+router.get("/subscriptions/pending", verifyAdminAuth, adminSubscription.getPendingApplications);
+router.post("/subscriptions/:id/approve", verifyAdminAuth, adminSubscription.approveSubscription);
+router.post("/subscriptions/:id/reject", verifyAdminAuth, adminSubscription.rejectSubscription);
+router.get("/subscription-plans", verifyAdminAuth, adminSubscription.getPlans);
+router.post("/subscription-plans", verifyAdminAuth, requireRoles("super_admin"), adminSubscription.createPlan);
+router.put("/subscription-plans/:id", verifyAdminAuth, requireRoles("super_admin"), adminSubscription.updatePlan);
+router.get("/subscription-revenue", verifyAdminAuth, adminSubscription.getSubscriptionRevenue);
 
 module.exports = router;
 

@@ -42,14 +42,12 @@ async function getDashboardStats(req, res) {
       SELECT COUNT(*) as pending_documents FROM driver_documents WHERE verification_status = 'pending';
     `);
 
-    // 5. Category Breakdown
+    // 5. Vehicle Category Breakdown (Fleet)
     const categoryStatsRes = await query(`
       SELECT 
         COALESCE(category, 'Auto') as category,
-        COUNT(*) as ride_count,
-        COALESCE(SUM(price), 0) as revenue
-      FROM rides r
-      LEFT JOIN driver_vehicles dv ON r.driver_id = dv.driver_id
+        COUNT(*) as driver_count
+      FROM driver_vehicles
       GROUP BY category;
     `);
 
@@ -65,28 +63,26 @@ async function getDashboardStats(req, res) {
       LIMIT 5;
     `);
 
-    // 7. Recent Rides (5)
-    const recentRidesRes = await query(`
+    // 7. Subscription Metrics
+    const subStatsRes = await query(`
       SELECT 
-        r.id, r.status, r.price, r.start_time, r.cancelled,
-        u.name as customer_name, u.phone as customer_phone,
-        d.name as driver_name, d.vehicle_number,
-        sa.place as pickup_place, da.place as drop_place
-      FROM rides r
-      LEFT JOIN users u ON r.user_id = u.id
-      LEFT JOIN drivers d ON r.driver_id = d.id
-      LEFT JOIN addresses sa ON r.source_address_id = sa.id
-      LEFT JOIN addresses da ON r.destination_address_id = da.id
-      ORDER BY r.start_time DESC
-      LIMIT 5;
+        COUNT(*) as total_subscriptions,
+        COUNT(*) FILTER (WHERE status = 'active' AND end_date > NOW()) as active_subscriptions,
+        COUNT(*) FILTER (WHERE status = 'pending_approval' AND payment_status = 'captured') as pending_subscriptions,
+        COUNT(*) FILTER (WHERE status = 'expired' OR end_date <= NOW()) as expired_subscriptions,
+        COALESCE(SUM(price_minor) FILTER (WHERE payment_status = 'captured'), 0) / 100.0 as subscription_revenue,
+        COALESCE(SUM(price_minor) FILTER (WHERE payment_status = 'captured' AND DATE(created_at) = CURRENT_DATE), 0) / 100.0 as today_subscription_revenue
+      FROM driver_subscriptions;
     `);
 
     const driverStats = driverStatsRes.rows[0];
     const rideStats = rideStatsRes.rows[0];
     const userStats = userStatsRes.rows[0];
+    const subStats = subStatsRes.rows[0];
     const totalRev = parseFloat(rideStats.total_revenue || 0);
     const todayRev = parseFloat(rideStats.today_revenue || 0);
-    const commissionRate = 0.15; // 15% platform commission
+    const subRevenue = parseFloat(subStats.subscription_revenue || 0);
+    const todaySubRevenue = parseFloat(subStats.today_subscription_revenue || 0);
 
     return res.status(200).json({
       success: true,
@@ -106,12 +102,16 @@ async function getDashboardStats(req, res) {
           activeRides: parseInt(rideStats.active_rides || 0),
           totalRevenue: Math.round(totalRev),
           todayRevenue: Math.round(todayRev),
-          platformCommission: Math.round(totalRev * commissionRate),
+          platformCommission: 0, // 0% per-ride commission under 100% subscription model
+          subscriptionRevenue: Math.round(subRevenue),
+          todaySubscriptionRevenue: Math.round(todaySubRevenue),
+          activeSubscriptions: parseInt(subStats.active_subscriptions || 0),
+          pendingSubscriptions: parseInt(subStats.pending_subscriptions || 0),
+          expiredSubscriptions: parseInt(subStats.expired_subscriptions || 0),
           pendingDocuments: parseInt(docStatsRes.rows[0]?.pending_documents || 0),
         },
         categoryBreakdown: categoryStatsRes.rows,
         recentDrivers: recentDriversRes.rows,
-        recentRides: recentRidesRes.rows,
       },
     });
   } catch (err) {

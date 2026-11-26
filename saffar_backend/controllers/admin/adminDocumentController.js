@@ -1,5 +1,17 @@
 const { query } = require("../../database");
 
+function formatDocumentUrl(url, req) {
+  if (!url || typeof url !== "string") return "";
+  if (url.startsWith("data:")) return url;
+  const host = req.get("host") || "localhost:5000";
+  const protocol = req.protocol || "http";
+  const uploadIndex = url.indexOf("/uploads/");
+  if (uploadIndex !== -1) {
+    return `${protocol}://${host}${url.substring(uploadIndex)}`;
+  }
+  return url;
+}
+
 async function getPendingDocuments(req, res) {
   try {
     const { status = "pending", documentType, page = 1, limit = 20 } = req.query;
@@ -52,7 +64,10 @@ async function getPendingDocuments(req, res) {
     return res.status(200).json({
       success: true,
       data: {
-        documents: listRes.rows,
+        documents: listRes.rows.map(d => ({
+          ...d,
+          document_url: formatDocumentUrl(d.document_url, req),
+        })),
         pagination: {
           total,
           page: parseInt(page),

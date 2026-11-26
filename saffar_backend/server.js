@@ -23,17 +23,28 @@ async function startServer() {
     await initRedis();
     await connectRedis();
 
-    // 2b. Start background worker for stale driver cleanup (every 15s, 30s threshold)
+    // 2b. Start background worker for stale driver cleanup (every 60s, 5-minute threshold)
     const { startStaleDriverCleanupWorker } = require("./services/driverLocationService");
-    startStaleDriverCleanupWorker(15000, 30000);
+    startStaleDriverCleanupWorker(60000, 300000);
+
+    // 2c. Start background worker for driver subscription expiry (every 60s)
+    const { expireOutdatedSubscriptions } = require("./services/subscriptionService");
+    setInterval(async () => {
+      try {
+        await expireOutdatedSubscriptions();
+      } catch (subErr) {
+        console.warn("[SUBSCRIPTION EXPIRY CRON WARN]", subErr.message);
+      }
+    }, 60000).unref();
 
     // 3. Create HTTP server with Socket.IO
     const httpServer = http.createServer(app);
     initSocket(httpServer);
 
-    const server = httpServer.listen(PORT, () => {
+    const server = httpServer.listen(PORT, "0.0.0.0", () => {
       console.log(`Server is running on PORT ${PORT}`);
-      console.log(`API URL: http://localhost:${PORT}/api`);
+      console.log(`API URL (Localhost):  http://localhost:${PORT}/api`);
+      console.log(`API URL (Android Emu): http://10.0.2.2:${PORT}/api`);
       console.log(`Socket.IO listening on port ${PORT}`);
     });
 

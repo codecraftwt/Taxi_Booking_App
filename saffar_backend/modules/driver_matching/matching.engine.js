@@ -90,7 +90,7 @@ async function findAndRankEligibleDrivers({
     LEFT JOIN driver_availability da ON d.id = da.driver_id
     LEFT JOIN driver_profiles dp ON d.id = dp.driver_id
     WHERE (d.is_online = true OR da.state = 'ONLINE_AVAILABLE')
-      AND COALESCE(da.state, 'ONLINE_AVAILABLE') NOT IN ('OFFLINE', 'ON_TRIP', 'TEMPORARILY_UNAVAILABLE')
+      AND (da.state IS NULL OR da.state NOT IN ('ON_TRIP', 'TEMPORARILY_UNAVAILABLE'))
       AND COALESCE(d.verification_status, 'approved') ILIKE 'approved'
       AND dv.verification_status ILIKE 'approved'
       AND (
@@ -99,7 +99,9 @@ async function findAndRankEligibleDrivers({
         OR (dv.category ILIKE '%Car%' AND $2 IN ('Sedan', 'SUV', 'Car', 'Mini Car'))
         OR ($2 = 'Car' AND dv.category IN ('Sedan', 'SUV', 'Mini Car', 'Car'))
       )
-      AND (d.last_location_updated_at IS NOT NULL AND d.last_location_updated_at >= NOW() - ($3 || ' seconds')::INTERVAL)
+      AND d.current_lat IS NOT NULL 
+      AND d.current_lng IS NOT NULL
+      AND (d.last_location_updated_at IS NULL OR d.is_online = true OR d.last_location_updated_at >= NOW() - ($3 || ' seconds')::INTERVAL)
       AND NOT EXISTS (
         SELECT 1 FROM rides r 
         WHERE r.driver_id = d.id 
@@ -260,12 +262,12 @@ async function acceptRideOffer(rideId, driverId) {
     const ride = rideRes.rows[0];
 
     // 2. Check if already assigned
-    if (ride.driver_id !== null || (ride.status !== "requested" && ride.status !== "offered")) {
+    if (ride.driver_id !== null || (ride.status !== "requested" && ride.status !== "offered" && ride.status !== "searching")) {
       await client.query("ROLLBACK;");
 
       // Mark this driver's offer expired
       await query(
-        `UPDATE ride_offers SET status = 'EXPIRED', responded_at = (NOW() AT TIME ZONE 'UTC') 
+        `UPDATE ride_offers SET status = 'EXPIRED', responded_at = NOW() 
          WHERE ride_id = $1 AND driver_id = $2;`,
         [rideId, driverId]
       );
@@ -278,30 +280,44 @@ async function acceptRideOffer(rideId, driverId) {
       };
     }
 
-    // 2a. Check if the specific driver's offer or request has already expired
+    // 2a. Check if the specific driver's offer or request exists and is valid
     const offerCheck = await client.query(
-      `SELECT status, expires_at FROM ride_offers 
+      `SELECT status, expires_at, (expires_at <= NOW()) as is_timed_out 
+       FROM ride_offers 
        WHERE ride_id = $1 AND driver_id = $2
        UNION ALL
-       SELECT status, expires_at FROM ride_requests
+       SELECT status, expires_at, (expires_at <= NOW()) as is_timed_out 
+       FROM ride_requests
        WHERE ride_id = $1 AND driver_id = $2
        LIMIT 1;`,
       [rideId, driverId]
     );
 
-    if (offerCheck.rows.length > 0) {
-      const offer = offerCheck.rows[0];
-      const isExpired =
-        (offer.expires_at && new Date(offer.expires_at).getTime() < Date.now()) ||
-        (offer.status || "").toUpperCase() === "EXPIRED";
-      if (isExpired) {
-        await client.query("ROLLBACK;");
-        return {
-          success: false,
-          code: "REQUEST_EXPIRED",
-          message: "This ride offer has expired.",
-        };
-      }
+    if (offerCheck.rows.length === 0) {
+      await client.query("ROLLBACK;");
+      return {
+        success: false,
+        code: "NO_OFFER_FOUND",
+        message: "No active ride offer found for this driver.",
+      };
+    }
+
+    const offer = offerCheck.rows[0];
+    const offerStatus = (offer.status || "").toUpperCase();
+    const isExpired =
+      Boolean(offer.is_timed_out) ||
+      (offer.expires_at && new Date(offer.expires_at).getTime() <= Date.now()) ||
+      offerStatus === "EXPIRED" ||
+      offerStatus === "REJECTED" ||
+      offerStatus === "CANCELLED";
+
+    if (isExpired || (offerStatus !== "PENDING" && offerStatus !== "pending")) {
+      await client.query("ROLLBACK;");
+      return {
+        success: false,
+        code: "REQUEST_EXPIRED",
+        message: "This ride offer has expired or is no longer available.",
+      };
     }
 
     // 2b. Ensure the driver has no conflicting active ride
@@ -324,10 +340,26 @@ async function acceptRideOffer(rideId, driverId) {
       };
     }
 
+    // 2c. Subscription check: Ensure driver has an active, valid subscription
+    const subCheck = await client.query(
+      `SELECT id FROM driver_subscriptions 
+       WHERE driver_id = $1 AND status = 'active' AND end_date > NOW() 
+       LIMIT 1;`,
+      [driverId]
+    );
+    if (subCheck.rows.length === 0) {
+      await client.query("ROLLBACK;");
+      return {
+        success: false,
+        code: "SUBSCRIPTION_REQUIRED",
+        message: "Active driver subscription required to accept rides. Please subscribe or renew.",
+      };
+    }
+
     // 3. Bind driver to ride atomically
     await client.query(
       `UPDATE rides 
-       SET driver_id = $1, status = 'accepted' 
+       SET driver_id = $1, status = 'accepted', accepted_at = COALESCE(accepted_at, NOW()) 
        WHERE id = $2;`,
       [driverId, rideId]
     );
@@ -335,14 +367,14 @@ async function acceptRideOffer(rideId, driverId) {
     // 4. Update ride_offers: accept current driver, expire competing candidates
     await client.query(
       `UPDATE ride_offers 
-       SET status = 'ACCEPTED', responded_at = (NOW() AT TIME ZONE 'UTC') 
+       SET status = 'ACCEPTED', responded_at = NOW() 
        WHERE ride_id = $1 AND driver_id = $2;`,
       [rideId, driverId]
     );
 
     await client.query(
       `UPDATE ride_offers 
-       SET status = 'EXPIRED', responded_at = (NOW() AT TIME ZONE 'UTC') 
+       SET status = 'EXPIRED', responded_at = NOW() 
        WHERE ride_id = $1 AND driver_id != $2;`,
       [rideId, driverId]
     );
@@ -360,11 +392,12 @@ async function acceptRideOffer(rideId, driverId) {
     // 5. Update driver availability state to ON_TRIP
     await client.query(
       `INSERT INTO driver_availability (driver_id, state, current_ride_id, last_state_change, updated_at)
-       VALUES ($1, 'ON_TRIP', $2, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
+       VALUES ($1, 'ON_TRIP', $2, NOW(), NOW())
        ON CONFLICT (driver_id) DO UPDATE SET 
          state = 'ON_TRIP', 
          current_ride_id = $2, 
-         last_state_change = (NOW() AT TIME ZONE 'UTC');`,
+         last_state_change = NOW(),
+         updated_at = NOW();`,
       [driverId, rideId]
     );
 

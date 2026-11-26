@@ -33,9 +33,7 @@ function saveDocumentHelper(base64Data, driverId, docType, req) {
     const filePath = path.join(docsDir, filename);
     fs.writeFileSync(filePath, buffer);
 
-    const host = req.get("host") || "localhost:5000";
-    const protocol = req.protocol || "http";
-    return `${protocol}://${host}/uploads/documents/${filename}`;
+    return `/uploads/documents/${filename}`;
   } catch (err) {
     console.error("Error saving document file:", err);
     return base64Data;
@@ -505,7 +503,11 @@ const driverSignIn = async (req, res) => {
         address: driver.address,
         image_url: driver.image_url,
         active: driver.active,
+        is_online: Boolean(driver.is_online),
         verification_status: driver.verification_status || "pending",
+        subscription_status: driver.subscription_status || "none",
+        active_subscription_id: driver.active_subscription_id || null,
+        subscription_end_date: driver.subscription_end_date || null,
         vehicle_name: driver.vehicle_name,
         vehicle_model: driver.vehicle_model,
         vehicle_number: driver.vehicle_number,

@@ -26,7 +26,7 @@ function saveBase64Document(base64Data, vehicleId, docType, req) {
     }
 
     const buffer = Buffer.from(matches[2], "base64");
-    const docsDir = path.join(__dirname, "../uploads/documents");
+    const docsDir = path.join(__dirname, "../../uploads/documents");
     if (!fs.existsSync(docsDir)) {
       fs.mkdirSync(docsDir, { recursive: true });
     }
@@ -35,9 +35,7 @@ function saveBase64Document(base64Data, vehicleId, docType, req) {
     const filePath = path.join(docsDir, filename);
     fs.writeFileSync(filePath, buffer);
 
-    const host = req.get("host") || "localhost:5000";
-    const protocol = req.protocol || "http";
-    return `${protocol}://${host}/uploads/documents/${filename}`;
+    return `/uploads/documents/${filename}`;
   } catch (err) {
     console.error("Error saving document file:", err);
     return base64Data;
@@ -202,6 +200,48 @@ const addDriverVehicle = async (req, res) => {
       );
     }
 
+    // Sync documents to driver_documents table for Super Admin inspection
+    if (driving_license_number || savedDlDoc) {
+      await query(
+        `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, expiry_date, document_url, verification_status)
+         VALUES ($1, $2, $3, 'driving_license', $4, $5, $6, 'pending')
+         ON CONFLICT (driver_id, document_type) DO UPDATE
+         SET vehicle_id = EXCLUDED.vehicle_id,
+             document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+             expiry_date = COALESCE(EXCLUDED.expiry_date, driver_documents.expiry_date),
+             document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+             updated_at = NOW()`,
+        ["doc_dl_" + uuidv4().substring(0, 16), driverId, vehicleId, driving_license_number || null, driving_license_expiry || null, savedDlDoc || ""]
+      ).catch(e => console.error("Error syncing DL to driver_documents:", e));
+    }
+
+    if (rc_number || savedRcDoc) {
+      await query(
+        `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, document_url, verification_status)
+         VALUES ($1, $2, $3, 'registration_certificate', $4, $5, 'pending')
+         ON CONFLICT (driver_id, document_type) DO UPDATE
+         SET vehicle_id = EXCLUDED.vehicle_id,
+             document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+             document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+             updated_at = NOW()`,
+        ["doc_rc_" + uuidv4().substring(0, 16), driverId, vehicleId, rc_number || cleanReg, savedRcDoc || ""]
+      ).catch(e => console.error("Error syncing RC to driver_documents:", e));
+    }
+
+    if (insurance_policy_number || savedInsDoc) {
+      await query(
+        `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, expiry_date, document_url, verification_status)
+         VALUES ($1, $2, $3, 'insurance', $4, $5, $6, 'pending')
+         ON CONFLICT (driver_id, document_type) DO UPDATE
+         SET vehicle_id = EXCLUDED.vehicle_id,
+             document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+             expiry_date = COALESCE(EXCLUDED.expiry_date, driver_documents.expiry_date),
+             document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+             updated_at = NOW()`,
+        ["doc_ins_" + uuidv4().substring(0, 16), driverId, vehicleId, insurance_policy_number || null, insurance_expiry || null, savedInsDoc || ""]
+      ).catch(e => console.error("Error syncing Insurance to driver_documents:", e));
+    }
+
     return res.status(201).json({
       message: "Vehicle added successfully.",
       vehicle: insertRes.rows[0],
@@ -288,6 +328,51 @@ const updateDriverVehicle = async (req, res) => {
        RETURNING *`,
       values
     );
+
+    // Sync to driver_documents table for Super Admin compliance view
+    const updatedVeh = updateRes.rows[0];
+    if (updatedVeh) {
+      if (updatedVeh.driving_license_number || updatedVeh.driving_license_doc) {
+        await query(
+          `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, expiry_date, document_url, verification_status)
+           VALUES ($1, $2, $3, 'driving_license', $4, $5, $6, 'pending')
+           ON CONFLICT (driver_id, document_type) DO UPDATE
+           SET vehicle_id = EXCLUDED.vehicle_id,
+               document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+               expiry_date = COALESCE(EXCLUDED.expiry_date, driver_documents.expiry_date),
+               document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+               updated_at = NOW()`,
+          ["doc_dl_" + uuidv4().substring(0, 16), driverId, vehicleId, updatedVeh.driving_license_number, updatedVeh.driving_license_expiry, updatedVeh.driving_license_doc || ""]
+        ).catch(e => console.error("Error syncing DL update to driver_documents:", e));
+      }
+
+      if (updatedVeh.rc_number || updatedVeh.rc_doc) {
+        await query(
+          `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, document_url, verification_status)
+           VALUES ($1, $2, $3, 'registration_certificate', $4, $5, 'pending')
+           ON CONFLICT (driver_id, document_type) DO UPDATE
+           SET vehicle_id = EXCLUDED.vehicle_id,
+               document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+               document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+               updated_at = NOW()`,
+          ["doc_rc_" + uuidv4().substring(0, 16), driverId, vehicleId, updatedVeh.rc_number, updatedVeh.rc_doc || ""]
+        ).catch(e => console.error("Error syncing RC update to driver_documents:", e));
+      }
+
+      if (updatedVeh.insurance_policy_number || updatedVeh.insurance_doc) {
+        await query(
+          `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, expiry_date, document_url, verification_status)
+           VALUES ($1, $2, $3, 'insurance', $4, $5, $6, 'pending')
+           ON CONFLICT (driver_id, document_type) DO UPDATE
+           SET vehicle_id = EXCLUDED.vehicle_id,
+               document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+               expiry_date = COALESCE(EXCLUDED.expiry_date, driver_documents.expiry_date),
+               document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+               updated_at = NOW()`,
+          ["doc_ins_" + uuidv4().substring(0, 16), driverId, vehicleId, updatedVeh.insurance_policy_number, updatedVeh.insurance_expiry, updatedVeh.insurance_doc || ""]
+        ).catch(e => console.error("Error syncing Insurance update to driver_documents:", e));
+      }
+    }
 
     const updatedVehicle = updateRes.rows[0];
 
@@ -394,6 +479,51 @@ const uploadVehicleDocuments = async (req, res) => {
        RETURNING *`,
       values
     );
+
+    // Sync to driver_documents table for Super Admin compliance view
+    const updatedVeh = updateRes.rows[0];
+    if (updatedVeh) {
+      if (updatedVeh.driving_license_number || updatedVeh.driving_license_doc) {
+        await query(
+          `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, expiry_date, document_url, verification_status)
+           VALUES ($1, $2, $3, 'driving_license', $4, $5, $6, 'pending')
+           ON CONFLICT (driver_id, document_type) DO UPDATE
+           SET vehicle_id = EXCLUDED.vehicle_id,
+               document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+               expiry_date = COALESCE(EXCLUDED.expiry_date, driver_documents.expiry_date),
+               document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+               updated_at = NOW()`,
+          ["doc_dl_" + uuidv4().substring(0, 16), driverId, vehicleId, updatedVeh.driving_license_number, updatedVeh.driving_license_expiry, updatedVeh.driving_license_doc || ""]
+        ).catch(e => console.error("Error syncing DL update to driver_documents:", e));
+      }
+
+      if (updatedVeh.rc_number || updatedVeh.rc_doc) {
+        await query(
+          `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, document_url, verification_status)
+           VALUES ($1, $2, $3, 'registration_certificate', $4, $5, 'pending')
+           ON CONFLICT (driver_id, document_type) DO UPDATE
+           SET vehicle_id = EXCLUDED.vehicle_id,
+               document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+               document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+               updated_at = NOW()`,
+          ["doc_rc_" + uuidv4().substring(0, 16), driverId, vehicleId, updatedVeh.rc_number, updatedVeh.rc_doc || ""]
+        ).catch(e => console.error("Error syncing RC update to driver_documents:", e));
+      }
+
+      if (updatedVeh.insurance_policy_number || updatedVeh.insurance_doc) {
+        await query(
+          `INSERT INTO driver_documents (id, driver_id, vehicle_id, document_type, document_number, expiry_date, document_url, verification_status)
+           VALUES ($1, $2, $3, 'insurance', $4, $5, $6, 'pending')
+           ON CONFLICT (driver_id, document_type) DO UPDATE
+           SET vehicle_id = EXCLUDED.vehicle_id,
+               document_number = COALESCE(EXCLUDED.document_number, driver_documents.document_number),
+               expiry_date = COALESCE(EXCLUDED.expiry_date, driver_documents.expiry_date),
+               document_url = CASE WHEN EXCLUDED.document_url != '' THEN EXCLUDED.document_url ELSE driver_documents.document_url END,
+               updated_at = NOW()`,
+          ["doc_ins_" + uuidv4().substring(0, 16), driverId, vehicleId, updatedVeh.insurance_policy_number, updatedVeh.insurance_expiry, updatedVeh.insurance_doc || ""]
+        ).catch(e => console.error("Error syncing Insurance update to driver_documents:", e));
+      }
+    }
 
     return res.status(200).json({
       message: "Vehicle documents uploaded and verified successfully.",

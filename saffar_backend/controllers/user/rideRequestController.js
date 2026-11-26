@@ -174,7 +174,7 @@ const getPendingRequestsForDriver = async (req, res) => {
       `SELECT 
          rr.id as request_id, rr.ride_id, rr.status as request_status,
          rr.expires_at, rr.distance_to_pickup_km,
-         r.price, r.vehicle_type, r.otp, r.status as ride_status,
+         r.price, r.vehicle_type, r.status as ride_status,
          u.id as user_id, u.name as passenger_name, u.phone as passenger_phone, u.image_url as passenger_image,
          sa.place as pickup_place, sa.street as pickup_street, sa.lat as pickup_lat, sa.lon as pickup_lon,
          da.place as destination_place, da.street as destination_street, da.lat as destination_lat, da.lon as destination_lon
@@ -185,7 +185,7 @@ const getPendingRequestsForDriver = async (req, res) => {
        LEFT JOIN addresses da ON r.destination_address_id = da.id
        WHERE rr.driver_id = $1 
          AND rr.status = 'pending' 
-         AND r.status = 'requested'
+         AND r.status IN ('requested', 'searching')
          AND rr.expires_at > NOW()
        ORDER BY rr.created_at DESC`,
       [driverId]
@@ -217,6 +217,7 @@ const getPendingRequestsForDriver = async (req, res) => {
     return res.status(200).json({
       count: formatted.length,
       requests: formatted,
+      pending_requests: formatted,
     });
   } catch (err) {
     console.error("Error in getPendingRequestsForDriver:", err);
@@ -258,6 +259,19 @@ const acceptRideRequest = async (req, res) => {
     if (!driver.is_online) {
       return res.status(400).json({
         error: { code: "DRIVER_OFFLINE", message: "You must be online to accept rides." },
+      });
+    }
+
+    // Verify active driver subscription
+    const subCheck = await query(
+      `SELECT id FROM driver_subscriptions 
+       WHERE driver_id = $1 AND status = 'active' AND end_date > NOW() 
+       LIMIT 1`,
+      [driverId]
+    );
+    if (subCheck.rows.length === 0) {
+      return res.status(403).json({
+        error: { code: "SUBSCRIPTION_REQUIRED", message: "An active driver subscription is required to accept rides." },
       });
     }
 
@@ -364,7 +378,7 @@ const getAssignedBookingDetails = async (req, res) => {
 
     const rideRes = await query(
       `SELECT 
-         r.id, r.user_id, r.driver_id, r.price, r.discount_price, r.otp, r.vehicle_type, r.status,
+         r.id, r.user_id, r.driver_id, r.price, r.discount_price, r.vehicle_type, r.status,
          r.arrived_at, r.reaching_pickup_at, r.created_at,
          u.id as passenger_id, u.name as passenger_name, u.phone as passenger_phone, u.image_url as passenger_image,
          sa.id as source_address_id, sa.place as pickup_place, sa.street as pickup_street, sa.lat as pickup_lat, sa.lon as pickup_lon,
@@ -598,13 +612,21 @@ const markDriverArrived = async (req, res) => {
 
     const updated = updateRes.rows[0];
 
-    // 3. Socket broadcast to User and Ride room
+    // Record status history audit
+    try {
+      await query(
+        `INSERT INTO ride_status_history (id, ride_id, old_status, new_status, triggered_by_role, triggered_by_id, notes)
+         VALUES ($1, $2, $3, 'arrived', 'driver', $4, 'Driver arrived at pickup location');`,
+        [`hist_${uuidv4().slice(0, 8)}`, rideId, currentRide.status, driverId]
+      );
+    } catch (_) {}
+
+    // 3. Socket broadcast to User and Ride room (Never expose OTP in driver payloads)
     emitDriverArrived(rideId, currentRide.user_id, {
       ride_id: rideId,
       driver_id: driverId,
       status: "arrived",
       arrived_at: updated.arrived_at,
-      otp: updated.otp,
     });
 
     return res.status(200).json({
@@ -679,6 +701,17 @@ const verifyRideStartOtp = async (req, res) => {
       });
     }
 
+    // 4b. Enforce ride status is arrived/reaching_pickup before OTP verification
+    const allowedPriorStatuses = ["arrived", "DRIVER_ARRIVED", "reaching_pickup", "accepted", "DRIVER_ASSIGNED"];
+    if (!allowedPriorStatuses.includes(ride.status)) {
+      return res.status(400).json({
+        error: {
+          code: "INVALID_RIDE_STATUS",
+          message: "Driver must arrive at the pickup spot before verifying OTP.",
+        },
+      });
+    }
+
     // 5. Prevent repeated OTP usage / already started trip
     if (ride.otp_verified || ["started", "in_progress"].includes(ride.status)) {
       return res.status(400).json({
@@ -747,9 +780,10 @@ const verifyRideStartOtp = async (req, res) => {
       `UPDATE rides 
        SET status = 'started',
            otp_verified = true,
+           otp_verified_at = NOW(),
            trip_started_at = NOW(),
            start_time = COALESCE(trip_started_at, NOW())
-       WHERE id = $1 AND driver_id = $2 AND otp_verified = false AND status != 'started'
+       WHERE id = $1 AND driver_id = $2 AND otp_verified = false AND status != 'started' AND status != 'in_progress'
        RETURNING *`,
       [rideId, driverId]
     );
@@ -764,6 +798,27 @@ const verifyRideStartOtp = async (req, res) => {
     }
 
     const updatedRide = updateRes.rows[0];
+
+    // Audit trail in ride_status_history
+    try {
+      await query(
+        `INSERT INTO ride_status_history (id, ride_id, old_status, new_status, triggered_by_role, triggered_by_id, notes)
+         VALUES ($1, $2, $3, 'started', 'driver', $4, 'OTP successfully verified; trip started');`,
+        [`hist_${uuidv4().slice(0, 8)}`, rideId, ride.status, driverId]
+      );
+    } catch (_) {}
+
+    // Update driver availability to ON_TRIP in DB and Redis
+    try {
+      await query(
+        `UPDATE driver_availability 
+         SET state = 'ON_TRIP', current_ride_id = $1, last_state_change = (NOW() AT TIME ZONE 'UTC') 
+         WHERE driver_id = $2;`,
+        [rideId, driverId]
+      );
+      const redisService = require("../../services/redisService");
+      await redisService.setDriverAvailability(driverId, "ON_TRIP", rideId);
+    } catch (_) {}
 
     // 10. Real-time Notification via Socket.IO
     emitTripStarted(rideId, ride.user_id, {
@@ -787,10 +842,78 @@ const verifyRideStartOtp = async (req, res) => {
   }
 };
 
+const getActiveOfferForDriver = async (req, res) => {
+  try {
+    const driverId = req.user.id;
+    // Check both ride_offers and ride_requests
+    const offerRes = await query(
+      `SELECT 
+         COALESCE(ro.id, rr.id) as offer_id,
+         COALESCE(ro.ride_id, rr.ride_id) as ride_id,
+         COALESCE(ro.distance_km, rr.distance_to_pickup_km, 1.2) as distance_km,
+         COALESCE(ro.eta_minutes, 3) as eta_minutes,
+         COALESCE(ro.expires_at, rr.expires_at) as expires_at,
+         r.price, COALESCE(r.estimated_fare, r.price) as estimated_fare,
+         r.vehicle_type, r.status as ride_status,
+         u.name as passenger_name,
+         COALESCE(r.pickup_address, sa.street) as pickup_address,
+         COALESCE(r.pickup_latitude, sa.lat) as pickup_lat,
+         COALESCE(r.pickup_longitude, sa.lon) as pickup_lon,
+         COALESCE(r.drop_address, da.street) as destination_address,
+         COALESCE(r.drop_latitude, da.lat) as dest_lat,
+         COALESCE(r.drop_longitude, da.lon) as dest_lon
+       FROM ride_offers ro
+       JOIN rides r ON ro.ride_id = r.id
+       LEFT JOIN ride_requests rr ON ro.ride_id = rr.ride_id AND ro.driver_id = rr.driver_id
+       LEFT JOIN users u ON r.user_id = u.id
+       LEFT JOIN addresses sa ON r.source_address_id = sa.id
+       LEFT JOIN addresses da ON r.destination_address_id = da.id
+       WHERE ro.driver_id = $1 
+         AND ro.status = 'PENDING'
+         AND ro.expires_at > NOW()
+         AND r.cancelled = false
+         AND r.status IN ('requested', 'searching')
+       ORDER BY ro.offered_at DESC
+       LIMIT 1;`,
+      [driverId]
+    );
+
+    if (offerRes.rows.length === 0) {
+      return res.status(200).json({ offer: null });
+    }
+
+    const row = offerRes.rows[0];
+    const secondsLeft = Math.max(0, Math.floor((new Date(row.expires_at) - new Date()) / 1000));
+    return res.status(200).json({
+      offer: {
+        offer_id: row.offer_id,
+        ride_id: row.ride_id,
+        distance_km: row.distance_km,
+        eta_minutes: row.eta_minutes,
+        expires_at: row.expires_at,
+        seconds_left: secondsLeft,
+        fare: row.estimated_fare || row.price,
+        vehicle_type: row.vehicle_type,
+        passenger_name: row.passenger_name,
+        pickup_address: row.pickup_address,
+        pickup_lat: row.pickup_lat,
+        pickup_lon: row.pickup_lon,
+        destination_address: row.destination_address,
+        dest_lat: row.dest_lat,
+        dest_lon: row.dest_lon,
+      },
+    });
+  } catch (err) {
+    console.error("Error in getActiveOfferForDriver:", err);
+    return res.status(500).json({ error: { code: "SERVER_ERROR", message: err.message } });
+  }
+};
+
 module.exports = {
   findEligibleDrivers,
   dispatchRideToEligibleDrivers,
   getPendingRequestsForDriver,
+  getActiveOfferForDriver,
   acceptRideRequest,
   rejectRideRequest,
   getAssignedBookingDetails,

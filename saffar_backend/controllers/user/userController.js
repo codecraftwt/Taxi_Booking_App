@@ -54,10 +54,7 @@ const getUserInfo = async (req, res) => {
       "SELECT COUNT(*)::int as count FROM saved_places WHERE user_id = $1",
       [id]
     );
-    let savedCount = savedPlacesRes.rows[0]?.count ?? 0;
-    if (savedCount === 0 && user.address) {
-      savedCount = 1;
-    }
+    const savedCount = parseInt(savedPlacesRes.rows[0]?.count ?? 0);
 
     return res.json({
       user: {
@@ -118,7 +115,7 @@ const updateUserInfo = async (req, res) => {
           if (matches) {
             const ext = matches[1] === "jpeg" ? "jpg" : matches[1];
             const buffer = Buffer.from(matches[2], "base64");
-            const uploadsDir = path.join(__dirname, "../uploads/avatars");
+            const uploadsDir = path.join(__dirname, "../../uploads/avatars");
             if (!fs.existsSync(uploadsDir)) {
               fs.mkdirSync(uploadsDir, { recursive: true });
             }
@@ -270,19 +267,8 @@ const getSavedPlaces = async (req, res) => {
       [userId]
     );
 
-    let places = placesRes.rows;
-    // If empty, check user's main address
-    if (places.length === 0) {
-      const uRes = await query("SELECT address FROM users WHERE id = $1", [userId]);
-      const userAddr = uRes.rows[0]?.address || "12 Elm Street, Indiranagar, Bengaluru";
-      places = [
-        { id: "sp_default_1", title: "Home", address: userAddr, type: "home", lat: 12.9780, lon: 77.6400 },
-        { id: "sp_default_2", title: "Office", address: "Tech Park Block B, Outer Ring Road", type: "work", lat: 12.9250, lon: 77.6800 },
-      ];
-    }
-
     return res.status(200).json({
-      saved_places: places,
+      saved_places: placesRes.rows,
     });
   } catch (error) {
     console.error("Error in getSavedPlaces:", error);
@@ -303,18 +289,121 @@ const addSavedPlace = async (req, res) => {
     }
 
     const id = "sp_" + uuidv4().substring(0, 8);
-    await query(
+    const parsedLat = lat !== undefined && lat !== null ? parseFloat(lat) : 12.9716;
+    const parsedLon = lon !== undefined && lon !== null ? parseFloat(lon) : 77.5946;
+
+    const insertRes = await query(
       `INSERT INTO saved_places (id, user_id, title, address, type, lat, lon)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [id, userId, title, address, type || "other", lat || 12.9716, lon || 77.5946]
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, title, address, type, lat, lon`,
+      [id, userId, title.trim(), address.trim(), type || "other", parsedLat, parsedLon]
     );
 
     return res.status(201).json({
       message: "Place saved successfully",
-      place: { id, title, address, type: type || "other", lat: lat || 12.9716, lon: lon || 77.5946 },
+      place: insertRes.rows[0],
     });
   } catch (error) {
     console.error("Error in addSavedPlace:", error);
+    return res.status(500).json({ error: { code: Err.code.SERVER_ERROR, message: Err.message.SERVER_ERROR } });
+  }
+};
+
+const updateSavedPlace = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "User not authenticated." } });
+    }
+
+    const { id } = req.params;
+    if (!id) {
+      return res.status(400).json({ error: { code: "EMPTY_PARAM", message: "Place ID is required." } });
+    }
+
+    const { title, address, type, lat, lon } = req.body;
+    const updates = [];
+    const values = [];
+    let paramIndex = 1;
+
+    if (title !== undefined && title !== null && title.trim().length > 0) {
+      updates.push(`title = $${paramIndex++}`);
+      values.push(title.trim());
+    }
+    if (address !== undefined && address !== null && address.trim().length > 0) {
+      updates.push(`address = $${paramIndex++}`);
+      values.push(address.trim());
+    }
+    if (type !== undefined && type !== null) {
+      updates.push(`type = $${paramIndex++}`);
+      values.push(type.trim());
+    }
+    if (lat !== undefined && lat !== null && !isNaN(parseFloat(lat))) {
+      updates.push(`lat = $${paramIndex++}`);
+      values.push(parseFloat(lat));
+    }
+    if (lon !== undefined && lon !== null && !isNaN(parseFloat(lon))) {
+      updates.push(`lon = $${paramIndex++}`);
+      values.push(parseFloat(lon));
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({ error: { code: "EMPTY_PARAM", message: "No fields provided to update." } });
+    }
+
+    values.push(id);
+    values.push(userId);
+
+    const updateQuery = `
+      UPDATE saved_places 
+      SET ${updates.join(", ")} 
+      WHERE id = $${paramIndex++} AND user_id = $${paramIndex}
+      RETURNING id, title, address, type, lat, lon
+    `;
+
+    const result = await query(updateQuery, values);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "Saved place not found or unauthorized." } });
+    }
+
+    return res.status(200).json({
+      message: "Place updated successfully",
+      place: result.rows[0],
+    });
+  } catch (error) {
+    console.error("Error in updateSavedPlace:", error);
+    return res.status(500).json({ error: { code: Err.code.SERVER_ERROR, message: Err.message.SERVER_ERROR } });
+  }
+};
+
+const deleteSavedPlace = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ error: { code: "UNAUTHORIZED", message: "User not authenticated." } });
+    }
+
+    const { id } = req.params;
+    if (!id) {
+      return res.status(400).json({ error: { code: "EMPTY_PARAM", message: "Place ID is required." } });
+    }
+
+    const result = await query(
+      "DELETE FROM saved_places WHERE id = $1 AND user_id = $2 RETURNING id",
+      [id, userId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: { code: "NOT_FOUND", message: "Saved place not found or unauthorized." } });
+    }
+
+    return res.status(200).json({
+      message: "Saved place deleted successfully",
+      id: result.rows[0].id,
+    });
+  } catch (error) {
+    console.error("Error in deleteSavedPlace:", error);
     return res.status(500).json({ error: { code: Err.code.SERVER_ERROR, message: Err.message.SERVER_ERROR } });
   }
 };
@@ -363,5 +452,7 @@ module.exports = {
   addMoneyToWallet,
   getSavedPlaces,
   addSavedPlace,
+  updateSavedPlace,
+  deleteSavedPlace,
   createSupportTicket,
 };

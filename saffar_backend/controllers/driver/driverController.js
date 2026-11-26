@@ -16,7 +16,7 @@ function saveBase64Avatar(base64Data, driverId, req) {
     if (!matches) return base64Data;
     const ext = matches[1] === "jpeg" ? "jpg" : matches[1];
     const buffer = Buffer.from(matches[2], "base64");
-    const uploadsDir = path.join(__dirname, "../uploads/avatars");
+    const uploadsDir = path.join(__dirname, "../../uploads/avatars");
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
     }
@@ -40,9 +40,11 @@ const getDriverProfile = async (req, res) => {
     const driverRes = await query(
       `SELECT id, name, phone, email, age, gender, address, 
               vehicle_name, vehicle_model, vehicle_number, image_url, active, 
-              COALESCE(is_online, active) as is_online,
+              COALESCE(is_online, false) as is_online,
               current_lat, current_lng, heading, speed, last_location_updated_at,
-              COALESCE(verification_status, 'pending') as verification_status, created_at 
+              COALESCE(verification_status, 'pending') as verification_status,
+              COALESCE(subscription_status, 'none') as subscription_status,
+              active_subscription_id, subscription_end_date, created_at 
        FROM drivers WHERE id = $1`,
       [driverId]
     );
@@ -228,11 +230,12 @@ const toggleAvailability = async (req, res) => {
       });
     }
     const driverRow = driverCheck.rows[0];
+    const driverStatus = (driverRow.verification_status || "pending").toLowerCase();
 
     // If going ONLINE:
+    let activeVehicle = null;
     if (isOnline) {
       // Verify driver account verification status - Super Admin approval required
-      const driverStatus = (driverRow.verification_status || "pending").toLowerCase();
       if (driverStatus !== "approved") {
         return res.status(403).json({
           error: {
@@ -242,17 +245,17 @@ const toggleAvailability = async (req, res) => {
         });
       }
 
-      if (!driverRow.active) {
+      // Check account suspension
+      if (driverStatus === "suspended" || driverStatus === "rejected") {
         return res.status(403).json({
           error: {
             code: "DRIVER_ACCOUNT_INACTIVE",
-            message: "Cannot go online. Your driver account is currently inactive or suspended by Super Admin.",
+            message: "Cannot go online. Your driver account is currently suspended by Super Admin.",
           },
         });
       }
 
       // Verify vehicle and document eligibility
-      // Driver must have an active vehicle that is 'approved'
       const vehicleCheck = await query(
         `SELECT id, model, registration_number, category, verification_status 
          FROM driver_vehicles 
@@ -269,7 +272,7 @@ const toggleAvailability = async (req, res) => {
         });
       }
 
-      const activeVehicle = vehicleCheck.rows[0];
+      activeVehicle = vehicleCheck.rows[0];
       const vehStatus = (activeVehicle.verification_status || "").toLowerCase();
       if (vehStatus !== "approved") {
         return res.status(400).json({
@@ -279,13 +282,51 @@ const toggleAvailability = async (req, res) => {
           },
         });
       }
+
+      // Verify active driver subscription
+      const subCheck = await query(
+        `SELECT id, plan_name, status, payment_status, end_date 
+         FROM driver_subscriptions 
+         WHERE driver_id = $1 AND status = 'active' AND end_date > NOW() 
+         ORDER BY end_date DESC LIMIT 1`,
+        [driverId]
+      );
+
+      if (subCheck.rows.length === 0) {
+        const pendingSub = await query(
+          `SELECT status, payment_status FROM driver_subscriptions 
+           WHERE driver_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [driverId]
+        );
+        const latestSub = pendingSub.rows[0];
+        let subMsg = "Cannot go online: An active driver subscription is required. Please choose a subscription plan to go online.";
+        let subCode = "SUBSCRIPTION_REQUIRED";
+
+        if (latestSub?.status === "pending_approval" && latestSub?.payment_status === "captured") {
+          subCode = "SUBSCRIPTION_PENDING_APPROVAL";
+          subMsg = "Cannot go online: Your subscription payment has been captured and is awaiting Super Admin approval.";
+        } else if (latestSub?.status === "expired") {
+          subCode = "SUBSCRIPTION_EXPIRED";
+          subMsg = "Cannot go online: Your subscription has expired. Please renew your subscription plan to continue accepting rides.";
+        } else if (latestSub?.status === "rejected") {
+          subCode = "SUBSCRIPTION_REJECTED";
+          subMsg = "Cannot go online: Your subscription application was rejected. Please review the reason or select a new plan.";
+        }
+
+        return res.status(403).json({
+          error: {
+            code: subCode,
+            message: subMsg,
+          },
+        });
+      }
     } else {
       // If going OFFLINE:
       // Verify no active trips (rides with end_time IS NULL and not cancelled and status in active trip states)
       const activeRides = await query(
         `SELECT id, status FROM rides 
          WHERE driver_id = $1 AND end_time IS NULL AND cancelled = false 
-           AND (status IS NULL OR status IN ('requested', 'accepted', 'arrived', 'in_progress', 'started'))`,
+           AND status IN ('accepted', 'reaching_pickup', 'arrived', 'in_progress', 'started')`,
         [driverId]
       );
       if (activeRides.rows.length > 0) {
@@ -301,10 +342,10 @@ const toggleAvailability = async (req, res) => {
     // Optional initial location passed in body
     const { latitude, longitude, heading, speed } = req.body;
     let locUpdateSql = "";
-    const params = [isOnline, isOnline, driverId];
+    const params = [isOnline, driverId];
     if (latitude !== undefined && longitude !== undefined) {
       params.push(parseFloat(latitude), parseFloat(longitude));
-      locUpdateSql = `, current_lat = $4, current_lng = $5, last_location_updated_at = NOW()`;
+      locUpdateSql = `, current_lat = $3, current_lng = $4, last_location_updated_at = NOW()`;
       if (heading !== undefined) {
         params.push(parseFloat(heading));
         locUpdateSql += `, heading = $${params.length}`;
@@ -315,13 +356,14 @@ const toggleAvailability = async (req, res) => {
       }
     }
 
+    // Update drivers: preserve active = true when going offline
     const result = await query(
       `UPDATE drivers 
-       SET active = $1, is_online = $2 ${locUpdateSql} 
-       WHERE id = $3 
+       SET is_online = $1, active = true ${locUpdateSql} 
+       WHERE id = $2 
        RETURNING id, name, phone, email, vehicle_name, vehicle_model, vehicle_number, 
                  image_url, active, is_online, current_lat, current_lng, heading, speed, 
-                 last_location_updated_at, COALESCE(verification_status, 'Approved') as verification_status`,
+                 last_location_updated_at, COALESCE(verification_status, 'approved') as verification_status`,
       params
     );
 
@@ -345,12 +387,18 @@ const toggleAvailability = async (req, res) => {
     try {
       const { setDriverOnline, setDriverOffline } = require("../../services/driverLocationService");
       if (isOnline) {
-        await setDriverOnline(driverId, {
-          latitude: latitude !== undefined ? parseFloat(latitude) : undefined,
-          longitude: longitude !== undefined ? parseFloat(longitude) : undefined,
-          heading: heading !== undefined ? parseFloat(heading) : 0,
-          speed: speed !== undefined ? parseFloat(speed) : 0,
-        });
+        await setDriverOnline(
+          driverId,
+          (latitude !== undefined && longitude !== undefined)
+            ? {
+                latitude: parseFloat(latitude),
+                longitude: parseFloat(longitude),
+                heading: heading !== undefined ? parseFloat(heading) : 0,
+                speed: speed !== undefined ? parseFloat(speed) : 0,
+              }
+            : null,
+          activeVehicle?.category
+        );
       } else {
         await setDriverOffline(driverId);
       }
@@ -359,13 +407,15 @@ const toggleAvailability = async (req, res) => {
     }
 
     return res.status(200).json({
+      success: true,
+      is_online: isOnline,
       message: isOnline ? "Driver is now online and available for rides." : "Driver is now offline.",
       driver: result.rows[0],
     });
   } catch (error) {
     console.log(`Error in toggleAvailability: ${error}`);
     return res.status(500).json({
-      error: { code: Err.code.SERVER_ERROR, message: Err.message.SERVER_ERROR },
+      error: { code: Err.code.SERVER_ERROR, message: error.message || Err.message.SERVER_ERROR },
     });
   }
 };
@@ -403,10 +453,10 @@ const updateDriverLocation = async (req, res) => {
     // Update driver's current position and timestamp
     const updateResult = await query(
       `UPDATE drivers 
-       SET current_lat = $1, current_lng = $2, heading = $3, speed = $4, last_location_updated_at = $5 
-       WHERE id = $6 
+       SET current_lat = $1, current_lng = $2, heading = $3, speed = $4, last_location_updated_at = NOW() 
+       WHERE id = $5 
        RETURNING id, name, active, COALESCE(is_online, active) as is_online, current_lat, current_lng, heading, speed, last_location_updated_at`,
-      [lat, lng, head, spd, recordedAt, driverId]
+      [lat, lng, head, spd, driverId]
     );
 
     if (updateResult.rows.length === 0) {
@@ -422,6 +472,24 @@ const updateDriverLocation = async (req, res) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [logId, driverId, lat, lng, head, spd, recordedAt]
     );
+
+    // Snapshot into driver_locations table
+    try {
+      await query(
+        `INSERT INTO driver_locations (driver_id, latitude, longitude, heading, speed, accuracy, is_stale, recorded_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, false, $7, (NOW() AT TIME ZONE 'UTC'))
+         ON CONFLICT (driver_id) DO UPDATE SET
+           latitude = EXCLUDED.latitude,
+           longitude = EXCLUDED.longitude,
+           heading = EXCLUDED.heading,
+           speed = EXCLUDED.speed,
+           accuracy = EXCLUDED.accuracy,
+           is_stale = false,
+           recorded_at = EXCLUDED.recorded_at,
+           updated_at = (NOW() AT TIME ZONE 'UTC')`,
+        [driverId, lat, lng, head, spd, parseFloat(req.body?.accuracy) || 5.0, recordedAt]
+      );
+    } catch (_) {}
 
     // Sync live location in Redis (GEO index, location hash, last_seen)
     try {
@@ -487,7 +555,7 @@ const getDriverStatus = async (req, res) => {
   try {
     const driverId = req.user.id;
     const driverRes = await query(
-      `SELECT id, name, active, COALESCE(is_online, active) as is_online, 
+      `SELECT id, name, active, COALESCE(is_online, false) as is_online, 
               current_lat, current_lng, heading, speed, last_location_updated_at,
               COALESCE(verification_status, 'pending') as verification_status
        FROM drivers WHERE id = $1`,
@@ -552,6 +620,8 @@ const getDriverRideHistory = async (req, res) => {
     // Date filtering
     if (period === "today" || period === "daily") {
       whereClause += ` AND r.start_time >= CURRENT_DATE`;
+    } else if (period === "yesterday") {
+      whereClause += ` AND r.start_time >= CURRENT_DATE - INTERVAL '1 day' AND r.start_time < CURRENT_DATE`;
     } else if (period === "this_week" || period === "weekly") {
       whereClause += ` AND r.start_time >= DATE_TRUNC('week', CURRENT_DATE)`;
     } else if (period === "this_month" || period === "monthly") {
@@ -580,10 +650,10 @@ const getDriverRideHistory = async (req, res) => {
         r.start_time, r.trip_started_at, r.arrived_at, r.reaching_pickup_at, r.end_time, r.created_at,
         r.price as original_price, r.discount_price,
         COALESCE(de.gross_fare, r.price) as gross_fare,
-        COALESCE(de.commission_amount, ROUND((r.price * 0.15)::numeric, 2)) as platform_commission,
-        COALESCE(de.commission_rate, 0.15) as commission_rate,
+        COALESCE(de.commission_amount, r.platform_commission, 0.0) as platform_commission,
+        COALESCE(de.commission_rate, 0.0) as commission_rate,
         COALESCE(de.other_deductions, 0.0) as other_deductions,
-        COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) as net_earnings,
+        COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) as net_earnings,
         COALESCE(de.distance_km, 0.0) as distance_km,
         COALESCE(de.duration_minutes, 0) as duration_minutes,
         COALESCE(de.payment_status, 'Paid') as payment_status,
@@ -674,10 +744,10 @@ const getDriverTripDetails = async (req, res) => {
         r.start_time, r.trip_started_at, r.arrived_at, r.reaching_pickup_at, r.end_time, r.created_at,
         r.price as original_price, r.discount_price,
         COALESCE(de.gross_fare, r.price) as gross_fare,
-        COALESCE(de.commission_amount, ROUND((r.price * 0.15)::numeric, 2)) as platform_commission,
-        COALESCE(de.commission_rate, 0.15) as commission_rate,
+        COALESCE(de.commission_amount, r.platform_commission, 0.0) as platform_commission,
+        COALESCE(de.commission_rate, 0.0) as commission_rate,
         COALESCE(de.other_deductions, 0.0) as other_deductions,
-        COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) as net_earnings,
+        COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) as net_earnings,
         COALESCE(de.distance_km, 0.0) as distance_km,
         COALESCE(de.duration_minutes, 0) as duration_minutes,
         COALESCE(de.payment_status, 'Paid') as payment_status,
@@ -790,16 +860,16 @@ const getDriverEarningsSummary = async (req, res) => {
     const periodQuery = `
       SELECT 
         COALESCE(SUM(COALESCE(de.gross_fare, r.price)), 0) as gross_earnings,
-        COALESCE(SUM(COALESCE(de.commission_amount, ROUND((r.price * 0.15)::numeric, 2))), 0) as platform_commission,
+        COALESCE(SUM(COALESCE(de.commission_amount, r.platform_commission, 0.0)), 0) as platform_commission,
         COALESCE(SUM(COALESCE(de.other_deductions, 0.0)), 0) as other_deductions,
-        COALESCE(SUM(COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2))), 0) as net_earnings,
+        COALESCE(SUM(COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price)), 0) as net_earnings,
         COALESCE(SUM(COALESCE(de.distance_km, 0.0)), 0) as total_distance_km,
         COALESCE(SUM(COALESCE(de.duration_minutes, 0)), 0) as total_duration_minutes,
         COUNT(r.id) as completed_rides,
         COUNT(CASE WHEN r.cancelled = true THEN 1 END) as cancelled_rides
       FROM rides r
       LEFT JOIN driver_earnings de ON r.id = de.ride_id
-      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false ${filterSql}
+      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false AND (r.status = 'completed' OR r.status IS NULL) ${filterSql}
     `;
 
     const earningsRes = await query(periodQuery, [driverId, ...dateParams]);
@@ -808,19 +878,19 @@ const getDriverEarningsSummary = async (req, res) => {
     // 2. High-level dashboard aggregate cards (Today, Weekly, Monthly, All-time)
     const aggregateRes = await query(
       `SELECT 
-        COALESCE(SUM(CASE WHEN r.end_time >= CURRENT_DATE THEN COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) ELSE 0 END), 0) as today_earnings,
-        COALESCE(SUM(CASE WHEN r.end_time >= DATE_TRUNC('week', CURRENT_DATE) THEN COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) ELSE 0 END), 0) as weekly_earnings,
-        COALESCE(SUM(CASE WHEN r.end_time >= DATE_TRUNC('month', CURRENT_DATE) THEN COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) ELSE 0 END), 0) as monthly_earnings,
-        COALESCE(SUM(COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2))), 0) as total_earnings,
+        COALESCE(SUM(CASE WHEN r.end_time >= CURRENT_DATE THEN COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) ELSE 0 END), 0) as today_earnings,
+        COALESCE(SUM(CASE WHEN r.end_time >= DATE_TRUNC('week', CURRENT_DATE) THEN COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) ELSE 0 END), 0) as weekly_earnings,
+        COALESCE(SUM(CASE WHEN r.end_time >= DATE_TRUNC('month', CURRENT_DATE) THEN COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) ELSE 0 END), 0) as monthly_earnings,
+        COALESCE(SUM(COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price)), 0) as total_earnings,
         COALESCE(SUM(COALESCE(de.gross_fare, r.price)), 0) as all_time_gross_earnings,
-        COALESCE(SUM(COALESCE(de.commission_amount, ROUND((r.price * 0.15)::numeric, 2))), 0) as all_time_commission,
+        COALESCE(SUM(COALESCE(de.commission_amount, r.platform_commission, 0.0)), 0) as all_time_commission,
         COUNT(CASE WHEN r.end_time >= CURRENT_DATE THEN 1 END) as today_completed_rides,
         COUNT(CASE WHEN r.end_time >= DATE_TRUNC('week', CURRENT_DATE) THEN 1 END) as weekly_completed_rides,
         COUNT(CASE WHEN r.end_time >= DATE_TRUNC('month', CURRENT_DATE) THEN 1 END) as monthly_completed_rides,
         COUNT(r.id) as total_completed_rides
       FROM rides r
       LEFT JOIN driver_earnings de ON r.id = de.ride_id
-      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false`,
+      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false AND (r.status = 'completed' OR r.status IS NULL)`,
       [driverId]
     );
 
@@ -880,10 +950,10 @@ const getDriverEarningsHistory = async (req, res) => {
       `SELECT 
         r.id, r.id as booking_id, r.start_time, r.end_time, r.price as original_price, r.vehicle_type, r.status,
         COALESCE(de.gross_fare, r.price) as gross_fare,
-        COALESCE(de.commission_amount, ROUND((r.price * 0.15)::numeric, 2)) as platform_commission,
-        COALESCE(de.commission_rate, 0.15) as commission_rate,
+        COALESCE(de.commission_amount, r.platform_commission, 0.0) as platform_commission,
+        COALESCE(de.commission_rate, 0.0) as commission_rate,
         COALESCE(de.other_deductions, 0.0) as other_deductions,
-        COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) as net_earnings,
+        COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) as net_earnings,
         COALESCE(de.distance_km, 0.0) as distance_km,
         COALESCE(de.duration_minutes, 0) as duration_minutes,
         COALESCE(de.payment_status, 'Paid') as payment_status,
@@ -896,7 +966,7 @@ const getDriverEarningsHistory = async (req, res) => {
       LEFT JOIN users u ON r.user_id = u.id
       LEFT JOIN addresses sa ON r.source_address_id = sa.id
       LEFT JOIN addresses da ON r.destination_address_id = da.id
-      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false ${filterSql}
+      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false AND (r.status = 'completed' OR r.status IS NULL) ${filterSql}
       ORDER BY r.end_time DESC
       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
       queryParams
@@ -905,7 +975,7 @@ const getDriverEarningsHistory = async (req, res) => {
     const countRes = await query(
       `SELECT COUNT(r.id) as total 
        FROM rides r 
-       WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false ${filterSql}`,
+       WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false AND (r.status = 'completed' OR r.status IS NULL) ${filterSql}`,
       [driverId, ...dateParams]
     );
 
@@ -962,10 +1032,10 @@ const getDriverTripEarningDetails = async (req, res) => {
       `SELECT 
         r.id, r.id as booking_id, r.start_time, r.end_time, r.price, r.vehicle_type, r.status,
         COALESCE(de.gross_fare, r.price) as gross_fare,
-        COALESCE(de.commission_amount, ROUND((r.price * 0.15)::numeric, 2)) as platform_commission,
-        COALESCE(de.commission_rate, 0.15) as commission_rate,
+        COALESCE(de.commission_amount, r.platform_commission, 0.0) as platform_commission,
+        COALESCE(de.commission_rate, 0.0) as commission_rate,
         COALESCE(de.other_deductions, 0.0) as other_deductions,
-        COALESCE(de.net_earnings, ROUND((r.price * 0.85)::numeric, 2)) as net_earnings,
+        COALESCE(de.net_earnings, r.driver_earnings, de.gross_fare, r.price) as net_earnings,
         COALESCE(de.distance_km, 0.0) as distance_km,
         COALESCE(de.duration_minutes, 0) as duration_minutes,
         COALESCE(de.payment_status, 'Paid') as payment_status,
@@ -1074,8 +1144,8 @@ const completeRide = async (req, res) => {
       });
     }
 
-    // 5. Must be started or arrived
-    if (!["started", "in_progress", "arrived"].includes(ride.status)) {
+    // 5. Must be started or in_progress (and OTP must have been verified)
+    if (!["started", "in_progress"].includes(ride.status) || !ride.otp_verified) {
       return res.status(400).json({
         error: {
           code: "TRIP_NOT_STARTED",
@@ -1111,13 +1181,31 @@ const completeRide = async (req, res) => {
     }
 
     // Backend validates calculated fare
-    let validatedFare = basePrice + (distanceKm * pricePerKm);
+    const baseFareAmount = Math.round(basePrice * 100) / 100;
+    const distanceFareAmount = Math.round((distanceKm * pricePerKm) * 100) / 100;
+    let validatedFare = baseFareAmount + distanceFareAmount;
     if (final_fare !== undefined && !isNaN(parseFloat(final_fare))) {
       validatedFare = Math.max(basePrice, parseFloat(final_fare));
     } else if (ride.price) {
       validatedFare = Math.max(basePrice, parseFloat(ride.price));
     }
     validatedFare = Math.round(validatedFare * 100) / 100;
+
+    // 100% Subscription-based model: 0% per-ride platform commission, 100% to driver
+    const commissionRate = 0.0;
+    const commissionAmount = 0.0;
+    const otherDeductions = 0.0;
+    const netEarnings = validatedFare;
+
+    // Preserve pricing snapshot for auditability
+    const pricingSnapshot = {
+      base_price: basePrice,
+      price_per_km: pricePerKm,
+      category: ride.vehicle_type || "Auto",
+      commission_rate: 0.0,
+      business_model: "SUBSCRIPTION_ONLY",
+      calculated_at: new Date().toISOString(),
+    };
 
     // Calculate trip duration
     const startTimeMs = new Date(ride.trip_started_at || ride.start_time).getTime();
@@ -1128,11 +1216,20 @@ const completeRide = async (req, res) => {
       `UPDATE rides 
        SET status = 'completed', 
            end_time = NOW(), 
+           completed_at = NOW(),
            price = $1, 
+           final_fare = $1,
+           actual_distance_km = $2,
+           duration_minutes = $3,
+           base_fare = $4,
+           distance_fare = $5,
+           platform_commission = $6,
+           driver_earnings = $7,
+           pricing_snapshot = $8,
            cancelled = false 
-       WHERE id = $2 AND driver_id = $3 AND end_time IS NULL AND status IN ('started', 'in_progress', 'arrived')
+       WHERE id = $9 AND driver_id = $10 AND end_time IS NULL AND status IN ('started', 'in_progress')
        RETURNING *`,
-      [validatedFare, rideId, driverId]
+      [validatedFare, distanceKm, durationMinutes, baseFareAmount, distanceFareAmount, commissionAmount, netEarnings, JSON.stringify(pricingSnapshot), rideId, driverId]
     );
 
     if (result.rows.length === 0) {
@@ -1145,10 +1242,6 @@ const completeRide = async (req, res) => {
 
     // 8. Prevent duplicate earnings record with UNIQUE(ride_id)
     const grossFare = validatedFare;
-    const commissionRate = 0.15;
-    const commissionAmount = Math.round(grossFare * commissionRate * 100) / 100;
-    const otherDeductions = 0.0;
-    const netEarnings = Math.round((grossFare - commissionAmount - otherDeductions) * 100) / 100;
     const earningId = `earn_${uuidv4().substring(0, 16)}`;
 
     await query(
@@ -1194,6 +1287,24 @@ const completeRide = async (req, res) => {
         `UPDATE driver_availability SET state = 'ONLINE_AVAILABLE', current_ride_id = NULL, last_state_change = (NOW() AT TIME ZONE 'UTC') WHERE driver_id = $1;`,
         [driverId]
       );
+
+      await query(
+        `UPDATE driver_profiles 
+         SET total_trips = (
+           SELECT COUNT(r.id) FROM rides r 
+           WHERE r.driver_id = $1 
+             AND COALESCE(r.cancelled, false) = false 
+             AND (r.status = 'completed' OR r.end_time IS NOT NULL OR r.completed_at IS NOT NULL)
+         ), 
+         updated_at = (NOW() AT TIME ZONE 'UTC') 
+         WHERE driver_id = $1;`,
+        [driverId]
+      );
+
+      try {
+        const redisService = require("../../services/redisService");
+        await redisService.setDriverAvailability(driverId, "ONLINE_AVAILABLE", null);
+      } catch (_) {}
 
       await query(
         `INSERT INTO ride_status_history (id, ride_id, old_status, new_status, triggered_by_role, triggered_by_id)
@@ -1248,16 +1359,34 @@ const getDriverDashboardStats = async (req, res) => {
   try {
     const driverId = req.user.id;
 
-    // Today's stats
-    const todayRes = await query(
+    // Aggregate stats for successfully completed rides only (only completed, non-cancelled rides with net earnings)
+    const statsRes = await query(
       `SELECT 
-        COALESCE(SUM(r.price), 0) as today_earnings,
-        COUNT(r.id) as today_rides
+        COALESCE(SUM(COALESCE(de.net_earnings, r.driver_earnings, r.price)), 0) as total_earnings,
+        COUNT(r.id) as total_rides,
+        COALESCE(SUM(CASE 
+          WHEN (
+            COALESCE(r.completed_at, r.end_time, r.start_time, r.created_at) >= CURRENT_DATE OR
+            (COALESCE(r.completed_at, r.end_time, r.start_time, r.created_at) AT TIME ZONE 'UTC') >= CURRENT_DATE
+          ) THEN COALESCE(de.net_earnings, r.driver_earnings, r.price) 
+          ELSE 0 
+        END), 0) as today_earnings,
+        COUNT(CASE 
+          WHEN (
+            COALESCE(r.completed_at, r.end_time, r.start_time, r.created_at) >= CURRENT_DATE OR
+            (COALESCE(r.completed_at, r.end_time, r.start_time, r.created_at) AT TIME ZONE 'UTC') >= CURRENT_DATE
+          ) THEN 1 
+        END) as today_rides
       FROM rides r
-      WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false 
-        AND r.start_time >= CURRENT_DATE`,
+      LEFT JOIN driver_earnings de ON r.id = de.ride_id
+      WHERE r.driver_id = $1 
+        AND COALESCE(r.cancelled, false) = false 
+        AND (r.status = 'completed' OR r.end_time IS NOT NULL OR r.completed_at IS NOT NULL)
+        AND COALESCE(r.status, '') != 'cancelled'`,
       [driverId]
     );
+
+    const statsRow = statsRes.rows[0] || {};
 
     // Active ride
     const activeRideRes = await query(
@@ -1274,13 +1403,6 @@ const getDriverDashboardStats = async (req, res) => {
       [driverId]
     );
 
-    // Total completed rides
-    const totalRes = await query(
-      `SELECT COUNT(r.id) as total_rides FROM rides r 
-       WHERE r.driver_id = $1 AND r.end_time IS NOT NULL AND r.cancelled = false`,
-      [driverId]
-    );
-
     // Driver online status
     const driverRes = await query(
       "SELECT active FROM drivers WHERE id = $1",
@@ -1290,9 +1412,10 @@ const getDriverDashboardStats = async (req, res) => {
     return res.status(200).json({
       message: "Dashboard stats fetched successfully.",
       stats: {
-        today_earnings: parseFloat(todayRes.rows[0].today_earnings),
-        today_rides: parseInt(todayRes.rows[0].today_rides),
-        total_rides: parseInt(totalRes.rows[0].total_rides),
+        today_earnings: parseFloat(statsRow.today_earnings || 0),
+        today_rides: parseInt(statsRow.today_rides || 0),
+        total_earnings: parseFloat(statsRow.total_earnings || 0),
+        total_rides: parseInt(statsRow.total_rides || 0),
         is_online: driverRes.rows.length > 0 ? driverRes.rows[0].active : false,
         active_ride: activeRideRes.rows.length > 0 ? activeRideRes.rows[0] : null,
       },

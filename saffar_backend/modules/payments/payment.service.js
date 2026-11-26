@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const { v4: uuidv4 } = require("uuid");
 const { pool, query } = require("../../database");
+const razorpayConfig = require("../../config/razorpay");
 
 // Payment Lifecycle States
 const PaymentStatus = {
@@ -19,12 +20,17 @@ const PaymentMethod = {
   UPI: "UPI",
   CARD: "CARD",
   NETBANKING: "NETBANKING",
+  RAZORPAY: "RAZORPAY",
 };
 
 /**
  * Validates Razorpay / Gateway HMAC SHA-256 payment signature
  */
 function verifyPaymentSignature({ orderId, paymentId, signature, secret }) {
+  if (razorpayConfig && typeof razorpayConfig.verifyPaymentSignature === "function") {
+    const verified = razorpayConfig.verifyPaymentSignature({ orderId, paymentId, signature });
+    if (verified) return true;
+  }
   if (!orderId || !paymentId || !signature) return false;
   const keySecret = secret || process.env.RAZORPAY_KEY_SECRET || "dummy_razorpay_key_secret";
   const expectedSignature = crypto
@@ -46,6 +52,10 @@ function verifyPaymentSignature({ orderId, paymentId, signature, secret }) {
  * Validates Gateway Webhook HMAC SHA-256 signature
  */
 function verifyWebhookSignature({ rawBody, signature, secret }) {
+  if (razorpayConfig && typeof razorpayConfig.verifyWebhookSignature === "function") {
+    const verified = razorpayConfig.verifyWebhookSignature(rawBody, signature);
+    if (verified) return true;
+  }
   if (!rawBody || !signature) return false;
   const webhookSecret = secret || process.env.RAZORPAY_WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || "saffar_webhook_secret_2026";
   const expectedSignature = crypto
@@ -67,28 +77,75 @@ function verifyWebhookSignature({ rawBody, signature, secret }) {
  * Creates an intent / pending payment order before gateway interaction
  */
 async function createPaymentOrder({ rideId, userId, amountMinor, method = "UPI", idempotencyKey = null }) {
+  // If amountMinor is not passed or 0, calculate from ride fare
+  let finalAmountMinor = parseInt(amountMinor, 10);
+  if (!finalAmountMinor || isNaN(finalAmountMinor) || finalAmountMinor <= 0) {
+    const rideLook = await query("SELECT price, final_fare FROM rides WHERE id = $1", [rideId]);
+    if (rideLook.rows.length > 0) {
+      const p = parseFloat(rideLook.rows[0].final_fare || rideLook.rows[0].price || 0);
+      finalAmountMinor = Math.round(p * 100);
+    }
+  }
+  if (!finalAmountMinor || finalAmountMinor <= 0) {
+    finalAmountMinor = 5000; // fallback minimum ₹50 in paise
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN;");
 
     // 1. Check if an active successful payment already exists for this ride
     const existing = await client.query(
-      `SELECT id, status, amount_minor FROM payments WHERE ride_id = $1 AND status = 'SUCCESS' FOR UPDATE;`,
+      `SELECT id, status, amount_minor, gateway_order_id, gateway_payment_id FROM payments WHERE ride_id = $1 AND status = 'SUCCESS' FOR UPDATE;`,
       [rideId]
     );
     if (existing.rows.length > 0) {
       await client.query("ROLLBACK;");
       return {
         alreadyPaid: true,
+        success: true,
         paymentId: existing.rows[0].id,
+        payment_id: existing.rows[0].id,
+        gatewayOrderId: existing.rows[0].gateway_order_id,
+        order_id: existing.rows[0].gateway_order_id,
+        id: existing.rows[0].gateway_order_id,
+        key_id: razorpayConfig.keyId(),
         amountMinor: existing.rows[0].amount_minor,
+        amount_minor: existing.rows[0].amount_minor,
+        amount: existing.rows[0].amount_minor,
+        amount_inr: (existing.rows[0].amount_minor / 100).toFixed(2),
+        displayAmount: (existing.rows[0].amount_minor / 100).toFixed(2),
         status: PaymentStatus.SUCCESS,
+        currency: "INR",
       };
     }
 
     const effectiveIdempotency = idempotencyKey || `idem_order_${rideId}_${Date.now()}`;
     const paymentId = `pay_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
-    const gatewayOrderId = `order_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
+    let gatewayOrderId = `order_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
+
+    // Create real live/test order with Razorpay API
+    const rzp = razorpayConfig.getClient();
+    if (rzp) {
+      try {
+        const rzpOrder = await rzp.orders.create({
+          amount: finalAmountMinor,
+          currency: "INR",
+          receipt: paymentId,
+          notes: {
+            ride_id: rideId,
+            user_id: userId || "",
+            purpose: "RIDE_PAYMENT",
+          },
+        });
+        if (rzpOrder && rzpOrder.id) {
+          gatewayOrderId = rzpOrder.id;
+          console.log(`[RAZORPAY] Created live/test Order for Ride ${rideId}: ${gatewayOrderId} (Paise: ${finalAmountMinor})`);
+        }
+      } catch (rzpErr) {
+        console.warn("[RAZORPAY WARNING] Order creation via Razorpay API failed:", rzpErr.message);
+      }
+    }
 
     // 2. Insert or load via idempotency
     const insertRes = await client.query(`
@@ -97,17 +154,26 @@ async function createPaymentOrder({ rideId, userId, amountMinor, method = "UPI",
         gateway_order_id, idempotency_key, status, method, created_at, updated_at
       ) VALUES ($1, $2, $3, $4, 'INR', 'RAZORPAY', $5, $6, 'PENDING', $7, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
       ON CONFLICT (idempotency_key) DO UPDATE SET
+        gateway_order_id = EXCLUDED.gateway_order_id,
+        amount_minor = EXCLUDED.amount_minor,
         updated_at = (NOW() AT TIME ZONE 'UTC')
       RETURNING id, gateway_order_id, status, amount_minor;
-    `, [paymentId, rideId, userId, amountMinor, gatewayOrderId, effectiveIdempotency, method]);
+    `, [paymentId, rideId, userId, finalAmountMinor, gatewayOrderId, effectiveIdempotency, method]);
 
     await client.query("COMMIT;");
     const row = insertRes.rows[0];
     return {
       success: true,
       paymentId: row.id,
+      payment_id: row.id,
       gatewayOrderId: row.gateway_order_id,
+      order_id: row.gateway_order_id,
+      id: row.gateway_order_id,
+      key_id: razorpayConfig.keyId(),
       amountMinor: row.amount_minor,
+      amount_minor: row.amount_minor,
+      amount: row.amount_minor,
+      amount_inr: (row.amount_minor / 100).toFixed(2),
       displayAmount: (row.amount_minor / 100).toFixed(2),
       status: row.status,
       currency: "INR",
@@ -174,13 +240,18 @@ async function verifyAndCapturePayment({
           gateway_signature = $2,
           method = $3,
           updated_at = (NOW() AT TIME ZONE 'UTC')
-      WHERE gateway_order_id = $4 AND ride_id = $5
-      RETURNING id, amount_minor;
+      WHERE (gateway_order_id = $4 OR id = $4) AND (ride_id = $5 OR $5 IS NULL)
+      RETURNING id, ride_id, user_id, amount_minor;
     `, [gatewayPaymentId, gatewaySignature, method, gatewayOrderId, rideId]);
 
     let paymentRecord = updateRes.rows[0];
     if (!paymentRecord) {
-      // If payment row wasn't pre-created via createPaymentOrder, insert with idempotency
+      // Look up ride price if payment row wasn't pre-created
+      const rideLook = await client.query("SELECT price, final_fare FROM rides WHERE id = $1", [rideId]);
+      const fareAmount = rideLook.rows.length > 0
+        ? Math.round(parseFloat(rideLook.rows[0].final_fare || rideLook.rows[0].price || 0) * 100)
+        : 5000;
+
       const paymentId = `pay_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
       const effectiveIdem = idempotencyKey || `idem_cap_${rideId}_${gatewayPaymentId}`;
       const insRes = await client.query(`
@@ -188,26 +259,59 @@ async function verifyAndCapturePayment({
           id, ride_id, user_id, amount_minor, currency, payment_gateway,
           gateway_order_id, gateway_payment_id, gateway_signature, idempotency_key,
           status, method, created_at, updated_at
-        ) VALUES ($1, $2, $3, 13500, 'INR', 'RAZORPAY', $4, $5, $6, $7, 'SUCCESS', $8, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
+        ) VALUES ($1, $2, $3, $4, 'INR', 'RAZORPAY', $5, $6, $7, $8, 'SUCCESS', $9, (NOW() AT TIME ZONE 'UTC'), (NOW() AT TIME ZONE 'UTC'))
         ON CONFLICT (idempotency_key) DO UPDATE SET status = 'SUCCESS'
-        RETURNING id, amount_minor;
-      `, [paymentId, rideId, userId, gatewayOrderId, gatewayPaymentId, gatewaySignature, effectiveIdem, method]);
+        RETURNING id, ride_id, user_id, amount_minor;
+      `, [paymentId, rideId, userId, fareAmount, gatewayOrderId, gatewayPaymentId, gatewaySignature, effectiveIdem, method]);
       paymentRecord = insRes.rows[0];
     }
 
-    // 4. Update ride payment method (separate trip state from payment state)
-    await client.query(
-      `UPDATE rides SET payment_method = $1 WHERE id = $2;`,
-      [`Paid via ${method}`, rideId]
-    );
+    const actualRideId = rideId || paymentRecord.ride_id;
+
+    // 4. Update ride payment method & status
+    if (actualRideId) {
+      await client.query(
+        `UPDATE rides SET payment_method = $1 WHERE id = $2;`,
+        [`Paid via ${method || "Razorpay"}`, actualRideId]
+      );
+
+      // 5. Update driver_earnings payment status to Paid
+      await client.query(
+        `UPDATE driver_earnings 
+         SET payment_status = 'Paid', 
+             payment_method = $1 
+         WHERE ride_id = $2;`,
+        [method || "Razorpay", actualRideId]
+      );
+    }
 
     await client.query("COMMIT;");
+
+    // 6. Real-time notification to driver via socket
+    try {
+      const io = require("../../socket").getIO();
+      if (io && actualRideId) {
+        io.to(`ride:${actualRideId}`).emit("ride:paid", {
+          ride_id: actualRideId,
+          amount: (paymentRecord.amount_minor / 100).toFixed(2),
+          payment_method: method || "Razorpay",
+          gateway_payment_id: gatewayPaymentId,
+          status: "PAID",
+        });
+      }
+    } catch (_) {}
+
     return {
       success: true,
       paymentId: paymentRecord.id,
+      payment_id: paymentRecord.id,
       status: PaymentStatus.SUCCESS,
       amountMinor: paymentRecord.amount_minor,
+      amount_minor: paymentRecord.amount_minor,
+      amount_inr: (paymentRecord.amount_minor / 100).toFixed(2),
       displayAmount: (paymentRecord.amount_minor / 100).toFixed(2),
+      gatewayOrderId,
+      gatewayPaymentId,
     };
   } catch (err) {
     await client.query("ROLLBACK;");

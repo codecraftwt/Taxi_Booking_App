@@ -40,7 +40,7 @@ async function recordDriverLocation(driverId, { latitude, longitude, heading = 0
   await query(
     `UPDATE drivers 
      SET current_lat = $1, current_lng = $2, heading = $3, speed = $4, 
-         last_location_updated_at = (NOW() AT TIME ZONE 'UTC') 
+         last_location_updated_at = NOW() 
      WHERE id = $5;`,
     [lat, lon, heading, speed, driverId]
   );

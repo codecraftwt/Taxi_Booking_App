@@ -76,7 +76,8 @@ async function getCustomerDetails(req, res) {
 
     const ridesRes = await query(
       `SELECT r.id, r.status, r.price, r.start_time, d.name as driver_name,
-              sa.place as pickup_place, da.place as drop_place
+              COALESCE(NULLIF(sa.street, ''), sa.place, 'Pickup') as pickup_place,
+              COALESCE(NULLIF(da.street, ''), da.place, 'Destination') as drop_place
        FROM rides r
        LEFT JOIN drivers d ON r.driver_id = d.id
        LEFT JOIN addresses sa ON r.source_address_id = sa.id

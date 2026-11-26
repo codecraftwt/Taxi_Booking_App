@@ -1,58 +1,17 @@
-const { createClient } = require("redis");
+const { redisClient, connectRedis } = require("../config/redis");
 
 // In-memory fallback stores when Redis instance is unreachable
 const memoryGeo = new Map(); // category -> Map(driverId, { lat, lon, heading, speed, updatedAt })
 const memoryAvailability = new Map(); // driverId -> { state, currentRideId, updatedAt }
 const memoryLocks = new Map(); // key -> { value, expiresAt }
 
-let redisClient = null;
-let isRedisConnected = false;
+function getIsRedisConnected() {
+  return Boolean(redisClient && redisClient.isOpen);
+}
 
 async function initRedis() {
-  const redisHost = process.env.REDIS_HOST;
-  const redisPort = process.env.REDIS_PORT || 6379;
-  const redisPassword = process.env.REDIS_PASSWORD;
-  const redisUrl = process.env.REDIS_URL;
-
-  if (!redisUrl && !redisHost) {
-    console.log("[REDIS] No REDIS_HOST or REDIS_URL provided. Operating with in-memory fast ephemeral store.");
-    return;
-  }
-
-  const clientOptions = {};
-  if (redisUrl) {
-    clientOptions.url = redisUrl;
-  } else {
-    clientOptions.socket = {
-      host: redisHost,
-      port: parseInt(redisPort, 10),
-    };
-  }
-
-  if (redisPassword) {
-    clientOptions.password = redisPassword;
-  }
-
-  try {
-    redisClient = createClient(clientOptions);
-    redisClient.on("error", (err) => {
-      // Graceful error logging without crashing Node process
-      if (isRedisConnected) {
-        console.warn("[REDIS ERROR]", err.message);
-      }
-      isRedisConnected = false;
-    });
-
-    redisClient.on("ready", () => {
-      console.log("[REDIS] Connected and ready.");
-      isRedisConnected = true;
-    });
-
-    await redisClient.connect();
-    isRedisConnected = true;
-  } catch (err) {
-    console.warn(`[REDIS] Connection failed (${err.message}). Falling back to in-memory ephemeral store.`);
-    isRedisConnected = false;
+  if (!redisClient.isOpen) {
+    await connectRedis();
   }
 }
 
@@ -79,7 +38,7 @@ async function setDriverLocation(driverId, category, lat, lon, telemetry = {}) {
   const speed = telemetry.speed || 0.0;
   const now = Date.now();
 
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       const geoKey = `drivers:geo:${normCat}`;
       const metaKey = `driver:${driverId}:location`;
@@ -121,7 +80,7 @@ async function setDriverLocation(driverId, category, lat, lon, telemetry = {}) {
 async function removeDriverLocation(driverId, category) {
   const normCat = (category || "Auto").toLowerCase();
 
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       await redisClient.zRem(`drivers:geo:${normCat}`, driverId);
       await redisClient.del(`driver:${driverId}:location`);
@@ -140,7 +99,7 @@ async function removeDriverLocation(driverId, category) {
 async function getNearbyDrivers(category, lat, lon, radiusKm = 5, limit = 10) {
   const normCat = (category || "Auto").toLowerCase();
 
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       const geoKey = `drivers:geo:${normCat}`;
       // Use GEOSEARCH with radius in km
@@ -196,7 +155,7 @@ async function setDriverAvailability(driverId, state, currentRideId = null) {
   // Valid states: 'OFFLINE', 'ONLINE_AVAILABLE', 'OFFER_PENDING', 'ON_TRIP', 'TEMPORARILY_UNAVAILABLE'
   const now = Date.now();
 
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       const key = `driver:${driverId}:avail`;
       await redisClient.hSet(key, {
@@ -219,7 +178,7 @@ async function setDriverAvailability(driverId, state, currentRideId = null) {
 }
 
 async function getDriverAvailability(driverId) {
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       const key = `driver:${driverId}:avail`;
       const data = await redisClient.hGetAll(key);
@@ -248,7 +207,7 @@ async function acquireOfferLock(rideId, driverId, ttlSeconds = 15) {
   const key = `lock:offer:${rideId}`;
   const now = Date.now();
 
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       // SET key value NX EX ttl
       const result = await redisClient.set(key, driverId, {
@@ -275,7 +234,7 @@ async function acquireOfferLock(rideId, driverId, ttlSeconds = 15) {
 
 async function releaseOfferLock(rideId) {
   const key = `lock:offer:${rideId}`;
-  if (isRedisConnected && redisClient) {
+  if (redisClient && redisClient.isOpen) {
     try {
       await redisClient.del(key);
       return true;

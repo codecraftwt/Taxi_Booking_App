@@ -5,6 +5,9 @@ const rateLimitStore = new Map();
 
 function createRateLimiter({ windowMs = 60 * 1000, max = 200, message = "Too many requests. Please try again later." }) {
   return (req, res, next) => {
+    if (process.env.NODE_ENV === "test") {
+      return next();
+    }
     const key = req.ip || req.connection.remoteAddress || "global_client";
     const now = Date.now();
 
@@ -167,5 +170,9 @@ module.exports = {
   resetFailedLogin,
   authorizeRideAccess,
   maskSensitiveData,
+  clearRateLimits: () => {
+    rateLimitStore.clear();
+    failedLoginTracker.clear();
+  },
 };
 

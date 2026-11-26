@@ -1,5 +1,17 @@
 const { query } = require("../../database");
 
+function formatDocumentUrl(url, req) {
+  if (!url || typeof url !== "string") return "";
+  if (url.startsWith("data:")) return url;
+  const host = req.get("host") || "localhost:5000";
+  const protocol = req.protocol || "http";
+  const uploadIndex = url.indexOf("/uploads/");
+  if (uploadIndex !== -1) {
+    return `${protocol}://${host}${url.substring(uploadIndex)}`;
+  }
+  return url;
+}
+
 async function getDrivers(req, res) {
   try {
     const { status = "all", category, search, page = 1, limit = 15 } = req.query;
@@ -131,7 +143,8 @@ async function getDriverDetails(req, res) {
     const ridesRes = await query(
       `SELECT r.id, r.status, r.price, r.start_time, r.rating, r.cancelled,
               u.name as customer_name, u.phone as customer_phone,
-              sa.place as pickup_place, da.place as drop_place
+              COALESCE(NULLIF(sa.street, ''), sa.place, 'Pickup') as pickup_place,
+              COALESCE(NULLIF(da.street, ''), da.place, 'Destination') as drop_place
        FROM rides r
        LEFT JOIN users u ON r.user_id = u.id
        LEFT JOIN addresses sa ON r.source_address_id = sa.id
@@ -143,8 +156,16 @@ async function getDriverDetails(req, res) {
     );
 
     const grossEarnings = parseFloat(driver.total_gross_earnings || 0);
-    const platformCommission = Math.round(grossEarnings * 0.15);
-    const netEarnings = Math.round(grossEarnings - platformCommission);
+    const platformCommission = 0; // 0% per-ride commission under subscription model
+    const netEarnings = grossEarnings;
+
+    const subRes = await query(
+      `SELECT id, plan_name, duration_days, price_minor, status, payment_status, start_date, end_date, razorpay_payment_id
+       FROM driver_subscriptions
+       WHERE driver_id = $1
+       ORDER BY created_at DESC LIMIT 5`,
+      [driverId]
+    );
 
     return res.status(200).json({
       success: true,
@@ -153,14 +174,24 @@ async function getDriverDetails(req, res) {
           ...driver,
           password: undefined, // Never send password hash
         },
-        vehicle: vehicleRes.rows[0] || null,
-        documents: docsRes.rows,
+        vehicle: vehicleRes.rows[0] ? {
+          ...vehicleRes.rows[0],
+          driving_license_doc: formatDocumentUrl(vehicleRes.rows[0].driving_license_doc, req),
+          rc_doc: formatDocumentUrl(vehicleRes.rows[0].rc_doc, req),
+          insurance_doc: formatDocumentUrl(vehicleRes.rows[0].insurance_doc, req),
+        } : null,
+        documents: docsRes.rows.map(d => ({
+          ...d,
+          document_url: formatDocumentUrl(d.document_url, req),
+        })),
         recentRides: ridesRes.rows,
         financialSummary: {
           grossEarnings,
           platformCommission,
           netEarnings,
         },
+        subscription: subRes.rows[0] || null,
+        subscriptions: subRes.rows,
       },
     });
   } catch (err) {
@@ -297,63 +328,122 @@ async function updateDriverDetails(req, res) {
 async function deleteDriver(req, res) {
   try {
     const { driverId } = req.params;
-    await query(`DELETE FROM driver_documents WHERE driver_id = $1`, [driverId]);
-    await query(`DELETE FROM driver_settlements WHERE driver_id = $1`, [driverId]);
-    await query(`DELETE FROM driver_availability WHERE driver_id = $1`, [driverId]);
-    await query(`DELETE FROM driver_vehicles WHERE driver_id = $1`, [driverId]);
-    await query(`DELETE FROM vehicles WHERE driver_id = $1`, [driverId]);
-    await query(`DELETE FROM driver_profiles WHERE driver_id = $1`, [driverId]);
-    await query(`UPDATE rides SET driver_id = NULL WHERE driver_id = $1`, [driverId]);
+    await query(`DELETE FROM driver_documents WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_settlements WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_availability WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_locations WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_location_logs WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_earnings WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM ride_offers WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM ride_requests WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_vehicles WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM vehicles WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM driver_profiles WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM ride_cancellations WHERE driver_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM ratings WHERE reviewer_type = 'DRIVER' AND reviewer_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM ratings WHERE reviewee_id = $1`, [driverId]).catch(() => {});
+    await query(`DELETE FROM wallets WHERE entity_type = 'DRIVER' AND entity_id = $1`, [driverId]).catch(() => {});
+    await query(`UPDATE rides SET driver_id = NULL WHERE driver_id = $1`, [driverId]).catch(() => {});
     const delRes = await query(`DELETE FROM drivers WHERE id = $1`, [driverId]);
 
-    await logAdminAction({
-      adminId: req.admin?.id,
-      adminName: req.admin?.name || "Super Admin",
-      action: "DELETE_DRIVER",
-      targetType: "driver",
-      targetId: driverId,
-      details: `Permanently deleted driver #${driverId}`,
-      ipAddress: req.ip,
-    });
+    // Audit log
+    try {
+      await query(
+        `INSERT INTO admin_audit_logs (id, admin_id, admin_name, action, target_type, target_id, details, ip_address)
+         VALUES ('log_' || substr(md5(random()::text), 1, 16), $1, $2, 'DELETE_DRIVER', 'driver', $3, $4, $5)`,
+        [
+          req.admin?.id || null,
+          req.admin?.name || "Super Admin",
+          driverId,
+          `Permanently deleted driver #${driverId}`,
+          req.ip || "127.0.0.1",
+        ]
+      );
+    } catch (auditErr) {
+      console.warn("[AUDIT LOG ERROR]", auditErr.message);
+    }
+
+    // Flush Redis cache for this driver
+    try {
+      const { redisClient } = require("../../config/redis");
+      if (redisClient && redisClient.isOpen) {
+        await redisClient.del(`driver:${driverId}`).catch(() => {});
+        await redisClient.del(`driver:${driverId}:location`).catch(() => {});
+      }
+    } catch (e) {}
 
     return res.status(200).json({
       success: true,
       message: `Driver #${driverId} permanently deleted.`,
     });
   } catch (err) {
+    console.error("[DELETE DRIVER ERROR]", err);
     return res.status(500).json({ success: false, message: err.message });
   }
 }
 
 async function deleteAllDrivers(req, res) {
   try {
-    await query(`DELETE FROM driver_documents;`);
-    await query(`DELETE FROM driver_settlements;`);
-    await query(`DELETE FROM driver_availability;`);
-    await query(`DELETE FROM driver_vehicles;`);
-    await query(`DELETE FROM vehicles;`);
-    await query(`DELETE FROM driver_profiles;`);
-    await query(`DELETE FROM ride_cancellations WHERE driver_id IS NOT NULL;`);
-    await query(`DELETE FROM ratings WHERE reviewer_type = 'DRIVER';`);
-    await query(`UPDATE rides SET driver_id = NULL WHERE driver_id IS NOT NULL;`);
+    // 1. Clean up child and dependent tables safely
+    await query(`DELETE FROM driver_documents;`).catch(() => {});
+    await query(`DELETE FROM driver_settlements;`).catch(() => {});
+    await query(`DELETE FROM driver_availability;`).catch(() => {});
+    await query(`DELETE FROM driver_locations;`).catch(() => {});
+    await query(`DELETE FROM driver_location_logs;`).catch(() => {});
+    await query(`DELETE FROM driver_earnings;`).catch(() => {});
+    await query(`DELETE FROM ride_offers;`).catch(() => {});
+    await query(`DELETE FROM ride_requests;`).catch(() => {});
+    await query(`DELETE FROM driver_vehicles;`).catch(() => {});
+    await query(`DELETE FROM vehicles;`).catch(() => {});
+    await query(`DELETE FROM driver_profiles;`).catch(() => {});
+    await query(`DELETE FROM ride_cancellations WHERE driver_id IS NOT NULL;`).catch(() => {});
+    await query(`DELETE FROM ratings WHERE reviewer_type = 'DRIVER' OR reviewee_id IN (SELECT id FROM drivers);`).catch(() => {});
+    await query(`DELETE FROM wallets WHERE entity_type = 'DRIVER';`).catch(() => {});
+    await query(`UPDATE rides SET driver_id = NULL WHERE driver_id IS NOT NULL;`).catch(() => {});
+    
+    // 2. Permanently delete all drivers
     const delRes = await query(`DELETE FROM drivers;`);
 
-    await logAdminAction({
-      adminId: req.admin?.id,
-      adminName: req.admin?.name || "Super Admin",
-      action: "DELETE_ALL_DRIVERS",
-      targetType: "driver",
-      targetId: "ALL",
-      details: `Purged all drivers from database (${delRes.rowCount} deleted)`,
-      ipAddress: req.ip,
-    });
+    // 3. Write immutable admin audit log
+    try {
+      await query(
+        `INSERT INTO admin_audit_logs (id, admin_id, admin_name, action, target_type, target_id, details, ip_address)
+         VALUES ('log_' || substr(md5(random()::text), 1, 16), $1, $2, 'DELETE_ALL_DRIVERS', 'driver', 'ALL', $3, $4)`,
+        [
+          req.admin?.id || null,
+          req.admin?.name || "Super Admin",
+          `Purged all drivers from database (${delRes.rowCount || 0} deleted)`,
+          req.ip || "127.0.0.1",
+        ]
+      );
+    } catch (auditErr) {
+      console.warn("[AUDIT LOG ERROR]", auditErr.message);
+    }
+
+    // 4. Flush Redis tracking keys for all drivers
+    try {
+      const { redisClient } = require("../../config/redis");
+      if (redisClient && redisClient.isOpen) {
+        const patterns = ["driver:*", "dispatch:*"];
+        for (const pattern of patterns) {
+          const keys = await redisClient.keys(pattern);
+          if (keys && keys.length > 0) {
+            await redisClient.del(keys);
+          }
+        }
+        await redisClient.del("driver:locations").catch(() => {});
+      }
+    } catch (redisErr) {
+      console.warn("[REDIS PURGE ERROR]", redisErr.message);
+    }
 
     return res.status(200).json({
       success: true,
-      message: `All ${delRes.rowCount} drivers have been permanently deleted.`,
-      count: delRes.rowCount,
+      message: `All ${delRes.rowCount || 0} drivers have been permanently deleted.`,
+      count: delRes.rowCount || 0,
     });
   } catch (err) {
+    console.error("[DELETE ALL DRIVERS ERROR]", err);
     return res.status(500).json({ success: false, message: err.message });
   }
 }

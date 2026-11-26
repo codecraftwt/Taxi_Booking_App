@@ -7,7 +7,7 @@ const validateBearerToken = (req, res, next) => {
   const bearerToken = req.headers.authorization;
 
   if (!bearerToken) {
-    return res.status(400).json({
+    return res.status(401).json({
       error: {
         code: Err.code.AUTHORIZATION_HEADER_MISSING,
         message: Err.message.AUTHORIZATION_HEADER_MISSING,
@@ -17,7 +17,7 @@ const validateBearerToken = (req, res, next) => {
 
   const arr = bearerToken.split(" ");
   if (arr.length < 2 || arr[0] !== "Bearer") {
-    return res.status(400).json({
+    return res.status(401).json({
       error: {
         code: Err.code.INCORRECT_BEARER_TOKEN_FORMAT,
         message: Err.message.INCORRECT_BEARER_TOKEN_FORMAT,
@@ -35,7 +35,7 @@ const validateBearerToken = (req, res, next) => {
       return next();
     }
   } catch (error) {
-    return res.status(400).json({
+    return res.status(401).json({
       error: {
         code: Err.code.INVALID_BEARER_TOKEN,
         message: Err.message.INVALID_BEARER_TOKEN,

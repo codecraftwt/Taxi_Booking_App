@@ -1,11 +1,21 @@
 const { Pool } = require("pg");
 const config = require("../config");
 // Create PostgreSQL connection pool
+const isCloudPg = Boolean(
+  config.DATABASE_SSL ||
+  (config.DATABASE_URL && (
+    config.DATABASE_URL.includes("render.com") ||
+    config.DATABASE_URL.includes("supabase.co") ||
+    config.DATABASE_URL.includes("neon.tech") ||
+    config.DATABASE_URL.includes("sslmode=require")
+  ))
+);
+
 const pool = new Pool(
   config.DATABASE_URL
     ? {
         connectionString: config.DATABASE_URL,
-        ssl: config.DATABASE_SSL ? { rejectUnauthorized: false } : false,
+        ssl: isCloudPg ? { rejectUnauthorized: false } : false,
       }
     : {
         host: config.PGHOST,
@@ -13,6 +23,7 @@ const pool = new Pool(
         user: config.PGUSER,
         password: config.PGPASSWORD,
         database: config.PGDATABASE,
+        ssl: config.DATABASE_SSL ? { rejectUnauthorized: false } : false,
       }
 );
 
@@ -120,6 +131,20 @@ async function initPostgresDatabase() {
       ALTER TABLE rides ADD COLUMN IF NOT EXISTS max_otp_attempts INT DEFAULT 5;
       ALTER TABLE rides ADD COLUMN IF NOT EXISTS otp_verified BOOLEAN DEFAULT FALSE;
       ALTER TABLE rides ADD COLUMN IF NOT EXISTS trip_started_at TIMESTAMP WITH TIME ZONE;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS otp_verified_at TIMESTAMP WITH TIME ZONE;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS duration_minutes INT DEFAULT 0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS actual_distance_km DOUBLE PRECISION;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS base_fare DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS distance_fare DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS time_fare DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS waiting_charges DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS additional_charges DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS surge_amount DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS discount_amount DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS tax_amount DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS platform_commission DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS driver_earnings DOUBLE PRECISION DEFAULT 0.0;
+      ALTER TABLE rides ADD COLUMN IF NOT EXISTS pricing_snapshot JSONB;
       ALTER TABLE rides ADD COLUMN IF NOT EXISTS cancelled_by VARCHAR(50);
       ALTER TABLE rides ADD COLUMN IF NOT EXISTS cancellation_reason VARCHAR(255);
       ALTER TABLE rides ADD COLUMN IF NOT EXISTS cancellation_notes TEXT;

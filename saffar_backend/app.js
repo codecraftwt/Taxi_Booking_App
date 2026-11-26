@@ -43,6 +43,9 @@ app.use("/api", apiRateLimiter);
 // Serve static uploads
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
+// Favicon handler
+app.get("/favicon.ico", (req, res) => res.status(204).end());
+
 // Health check endpoint
 app.get("/", (req, res) => {
   res.status(200).json({
@@ -55,9 +58,16 @@ app.get("/", (req, res) => {
 // Mount API routes
 app.use("/api/auth", authRateLimiter, authRouter);
 app.use("/api/ride", rideRouter);
+app.use("/api/rides", rideRouter);
 app.use("/api/user", userRouter);
+app.use("/api/customer", userRouter);
+app.use("/api/customers", userRouter);
 app.use("/api/driver", driverRouter);
+app.use("/api/drivers", driverRouter);
 app.use("/api/payment", paymentRouter);
+app.use("/api/subscription", require("./routes/subscription/subscription_router"));
+app.use("/api/subscriptions", require("./routes/subscription/subscription_router"));
+app.use("/api/webhooks/razorpay", require("./controllers/driver/driverSubscriptionController").handleWebhook);
 app.use("/api/admin", adminRouter);
 
 // 404 handler
@@ -72,6 +82,18 @@ app.use((req, res) => {
 
 // Global error handler
 app.use((err, req, res, next) => {
+  // Gracefully handle client connection aborts (e.g., mobile drops or cancelled requests)
+  if (
+    err.type === "request.aborted" ||
+    err.code === "ECONNABORTED" ||
+    (err.name === "BadRequestError" && err.message === "request aborted")
+  ) {
+    if (!res.headersSent) {
+      return res.status(400).end();
+    }
+    return;
+  }
+
   console.error("Unhandled error:", err);
   res.status(500).json({
     error: {
