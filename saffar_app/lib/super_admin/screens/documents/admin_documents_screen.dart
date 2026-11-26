@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:saffar_app/core/constants/strings.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/admin_theme.dart';
 import '../../core/admin_api_service.dart';
 
@@ -56,11 +60,44 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
     }
   }
 
+  String _resolveDocumentUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.isEmpty) return '';
+    if (rawUrl.startsWith('data:image')) return rawUrl;
+
+    if (rawUrl.startsWith('/')) {
+      final base = Strings.baseApiUrl.replaceAll('/api', '');
+      return '$base$rawUrl';
+    }
+
+    if (kIsWeb ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
+      if (rawUrl.contains('10.0.2.2')) {
+        final base = Strings.baseApiUrl.replaceAll('/api', '');
+        final uri = Uri.tryParse(rawUrl);
+        if (uri != null && uri.path.isNotEmpty) {
+          return '$base${uri.path}';
+        }
+        return rawUrl
+            .replaceAll('10.0.2.2:5000', 'localhost:5000')
+            .replaceAll('10.0.2.2', 'localhost');
+      }
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
+      if (rawUrl.contains('localhost') || rawUrl.contains('127.0.0.1')) {
+        return rawUrl
+            .replaceAll('localhost', '10.0.2.2')
+            .replaceAll('127.0.0.1', '10.0.2.2');
+      }
+    }
+    return rawUrl;
+  }
+
   void _reviewDocument(Map<String, dynamic> doc) {
     final docId = doc['id'].toString();
     final driverName = doc['driver_name'] ?? 'Driver #${doc['driver_id']}';
     final docType = doc['document_type'] ?? 'Document';
-    final docUrl = doc['document_url'] ?? '';
+    final rawDocUrl = doc['document_url'] ?? '';
+    final docUrl = _resolveDocumentUrl(rawDocUrl.toString());
     final status = doc['verification_status'] ?? 'pending';
 
     final reasonController = TextEditingController();
@@ -69,39 +106,57 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
+          final screenWidth = MediaQuery.of(ctx).size.width;
+          final screenHeight = MediaQuery.of(ctx).size.height;
           return Dialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             backgroundColor: AdminTheme.cardWhite,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             child: Container(
-              width: 750,
-              padding: const EdgeInsets.all(28),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Review $docType',
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AdminTheme.textPrimary),
+              width: screenWidth > 800 ? 750 : (screenWidth * 0.95),
+              constraints: BoxConstraints(maxHeight: screenHeight * 0.9),
+              padding: const EdgeInsets.all(24),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Review $docType',
+                                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AdminTheme.textPrimary),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Submitted by $driverName • Driver ID: #${doc['driver_id']}',
+                                style: const TextStyle(fontSize: 13, color: AdminTheme.textSecondary),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Submitted by $driverName • Driver ID: #${doc['driver_id']}',
-                            style: const TextStyle(fontSize: 13, color: AdminTheme.textSecondary),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close, color: AdminTheme.textSecondary),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (docUrl.startsWith('http'))
+                              IconButton(
+                                icon: const Icon(Icons.open_in_new, color: AdminTheme.secondaryBlue, size: 20),
+                                tooltip: 'Open in new tab',
+                                onPressed: () => launchUrl(Uri.parse(docUrl), mode: LaunchMode.externalApplication),
+                              ),
+                            IconButton(
+                              icon: const Icon(Icons.close, color: AdminTheme.textSecondary),
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   const Divider(height: 32),
                   // Image Preview
                   Container(
@@ -114,28 +169,49 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: docUrl.isNotEmpty
-                        ? Image.network(
-                            docUrl,
-                            fit: BoxFit.contain,
-                            errorBuilder: (context, error, stackTrace) => Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(Icons.broken_image_rounded, size: 56, color: AdminTheme.textSecondary),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    'Document Preview: $docType',
-                                    style: const TextStyle(fontWeight: FontWeight.w600, color: AdminTheme.textPrimary),
+                        ? (docUrl.startsWith('data:image')
+                            ? Image.memory(
+                                base64Decode(docUrl.split(',').last),
+                                fit: BoxFit.contain,
+                              )
+                            : Image.network(
+                                docUrl,
+                                fit: BoxFit.contain,
+                                loadingBuilder: (context, child, progress) {
+                                  if (progress == null) return child;
+                                  return const Center(child: CircularProgressIndicator(color: AdminTheme.primaryOrange));
+                                },
+                                errorBuilder: (context, error, stackTrace) => Center(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      const Icon(Icons.broken_image_rounded, size: 56, color: AdminTheme.textSecondary),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        'Document Preview: $docType',
+                                        style: const TextStyle(fontWeight: FontWeight.w600, color: AdminTheme.textPrimary),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        docUrl,
+                                        style: const TextStyle(fontSize: 12, color: AdminTheme.textSecondary),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      if (docUrl.startsWith('http'))
+                                        ElevatedButton.icon(
+                                          onPressed: () => launchUrl(Uri.parse(docUrl), mode: LaunchMode.externalApplication),
+                                          icon: const Icon(Icons.open_in_new, size: 16),
+                                          label: const Text('Open in Browser'),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: AdminTheme.primaryOrange,
+                                            foregroundColor: Colors.white,
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    'URL: $docUrl',
-                                    style: const TextStyle(fontSize: 12, color: AdminTheme.textSecondary),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
+                                ),
+                              ))
                         : Center(
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -228,10 +304,11 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
                 ],
               ),
             ),
-          );
-        },
-      ),
-    );
+          ),
+        );
+      },
+    ),
+  );
   }
 
   void _showRejectDialog(String docId, String driverName, String docType) {
@@ -294,14 +371,17 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Document Verification Queue', style: AdminTheme.headingLarge),
-                  const SizedBox(height: 4),
-                  Text('Review uploaded driver licenses, RC, insurance and permits ($_totalDocs total)', style: AdminTheme.bodySecondary),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Document Verification Queue', style: AdminTheme.headingLarge),
+                    const SizedBox(height: 4),
+                    Text('Review uploaded driver licenses, RC, insurance and permits ($_totalDocs total)', style: AdminTheme.bodySecondary),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               ElevatedButton.icon(
                 onPressed: _fetchDocuments,
                 style: ElevatedButton.styleFrom(
@@ -318,9 +398,11 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
             ],
           ),
           const SizedBox(height: 24),
-          // Filter Tabs
-          Row(
-            children: _statusTabs.map((tab) {
+          // Filter Tabs (Horizontally scrollable to avoid overflow)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: _statusTabs.map((tab) {
               final isSelected = _selectedStatus == tab['value'];
               return Padding(
                 padding: const EdgeInsets.only(right: 12.0),
@@ -349,6 +431,7 @@ class _AdminDocumentsScreenState extends State<AdminDocumentsScreen> {
                 ),
               );
             }).toList(),
+            ),
           ),
           const SizedBox(height: 20),
           // Table Card

@@ -9,9 +9,9 @@ class GetCurrentLatLngAndAddressUsecase {
   final SearchPlacesRepo _searchPlacesRepo = sl<SearchPlacesRepo>();
   final LocationRepo _locationRepo = sl<LocationRepo>();
 
-  Future<Address?> call() async {
+  Future<Address?> call([LatLng? knownPosition]) async {
     try {
-      final LatLng? currentPosition = await _locationRepo.getCurrentLatLng();
+      final LatLng? currentPosition = knownPosition ?? await _locationRepo.getCurrentLatLng();
 
       if (currentPosition != null) {
         final double lat = currentPosition.latitude;
@@ -27,7 +27,7 @@ class GetCurrentLatLngAndAddressUsecase {
           // If reverse geocoding is slow or fails, still return the actual GPS coordinates
           return Address(
             place: 'Current Location',
-            street: 'Live GPS Location',
+            street: 'Live GPS Location (${lat.toStringAsFixed(4)}, ${lon.toStringAsFixed(4)})',
             latLng: currentPosition,
           );
         }

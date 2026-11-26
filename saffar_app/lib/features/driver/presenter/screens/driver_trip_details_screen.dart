@@ -252,6 +252,7 @@ class _DriverTripDetailsScreenState extends State<DriverTripDetailsScreen> {
     }
 
     final bookingId = trip['id']?.toString() ?? '—';
+    final shortBookingId = bookingId.length > 8 ? bookingId.substring(0, 8).toUpperCase() : bookingId;
     final vehicleType = trip['vehicle_type']?.toString() ?? 'Sedan';
 
     return Container(
@@ -270,34 +271,43 @@ class _DriverTripDetailsScreenState extends State<DriverTripDetailsScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Booking #$bookingId',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16,
-                  color: Color(0xFF1A1A2E),
-                ),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Icon(Icons.directions_car, size: 14, color: Colors.grey.shade600),
-                  const SizedBox(width: 4),
-                  Text(
-                    vehicleType,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.grey.shade700,
-                    ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Booking #$shortBookingId',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                    color: Color(0xFF1A1A2E),
                   ),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(Icons.directions_car, size: 14, color: Colors.grey.shade600),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        vehicleType,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
@@ -597,7 +607,12 @@ class _DriverTripDetailsScreenState extends State<DriverTripDetailsScreen> {
           const SizedBox(height: 12),
           _financialRow('Gross Fare', '₹${grossFare.toStringAsFixed(2)}', false),
           const SizedBox(height: 6),
-          _financialRow('Platform Commission (15%)', '-₹${commission.toStringAsFixed(2)}', false, isNegative: true),
+          _financialRow(
+            commission > 0 ? 'Platform Commission' : 'Platform Commission (0%)',
+            commission > 0 ? '-₹${commission.toStringAsFixed(2)}' : '₹0.00 (Subscription)',
+            false,
+            isNegative: commission > 0,
+          ),
           if (deductions > 0) ...[
             const SizedBox(height: 6),
             _financialRow('Other Deductions', '-₹${deductions.toStringAsFixed(2)}', false, isNegative: true),
@@ -614,8 +629,14 @@ class _DriverTripDetailsScreenState extends State<DriverTripDetailsScreen> {
       children: [
         Icon(icon, size: 16, color: Colors.grey.shade600),
         const SizedBox(width: 8),
-        Text(label, style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),
-        const Spacer(),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Color(0xFF1A1A2E)),
@@ -628,14 +649,17 @@ class _DriverTripDetailsScreenState extends State<DriverTripDetailsScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: isTotal ? 15 : 13,
-            fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
-            color: isTotal ? const Color(0xFF1A1A2E) : Colors.grey.shade700,
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: isTotal ? 15 : 13,
+              fontWeight: isTotal ? FontWeight.w800 : FontWeight.w500,
+              color: isTotal ? const Color(0xFF1A1A2E) : Colors.grey.shade700,
+            ),
           ),
         ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: TextStyle(

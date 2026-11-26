@@ -263,4 +263,51 @@ class UserRepo {
       );
     }
   }
+
+  /// Update an existing saved place on backend
+  Future<Map<String, dynamic>> updateSavedPlace(
+    String token, {
+    required String id,
+    String? title,
+    String? address,
+    String? type,
+    double? lat,
+    double? lon,
+  }) async {
+    try {
+      final response = await _dio.put(
+        '${Strings.baseApiUrl}/user/saved_places/$id',
+        data: {
+          if (title != null) 'title': title,
+          if (address != null) 'address': address,
+          if (type != null) 'type': type,
+          if (lat != null) 'lat': lat,
+          if (lon != null) 'lon': lon,
+        },
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+
+      return response.data as Map<String, dynamic>;
+    } on DioException catch (e) {
+      throw CustomException(
+        message: e.response?.data?['error']?['message']?.toString() ??
+            'Failed to update saved place',
+      );
+    }
+  }
+
+  /// Delete a saved place by id on backend
+  Future<void> deleteSavedPlace(String token, String id) async {
+    try {
+      await _dio.delete(
+        '${Strings.baseApiUrl}/user/saved_places/$id',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+    } on DioException catch (e) {
+      throw CustomException(
+        message: e.response?.data?['error']?['message']?.toString() ??
+            'Failed to delete saved place',
+      );
+    }
+  }
 }

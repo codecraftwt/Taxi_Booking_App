@@ -124,14 +124,17 @@ class _AdminAuditScreenState extends State<AdminAuditScreen> with SingleTickerPr
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('System Audit & Staff Access', style: AdminTheme.headingLarge),
-                  const SizedBox(height: 4),
-                  const Text('Immutable security audit trails and administrative personnel management', style: AdminTheme.bodySecondary),
-                ],
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('System Audit & Staff Access', style: AdminTheme.headingLarge),
+                    SizedBox(height: 4),
+                    Text('Immutable security audit trails and administrative personnel management', style: AdminTheme.bodySecondary),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               Row(
                 children: [
                   ElevatedButton.icon(

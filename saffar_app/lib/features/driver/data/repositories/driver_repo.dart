@@ -76,9 +76,18 @@ class DriverRepo {
         message: data['error']?['message']?.toString() ?? 'Driver sign in failed',
       );
     } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? (e.response?.data['error']?['message']?.toString())
+          : null;
       throw CustomException(
-        code: e.response?.data?['error']?['code']?.toString(),
-        message: e.response?.data?['error']?['message']?.toString() ?? e.message,
+        code: e.response?.data is Map
+            ? (e.response?.data['error']?['code']?.toString())
+            : 'NETWORK_ERROR',
+        message: msg ??
+            (e.type == DioExceptionType.connectionTimeout ||
+                    e.type == DioExceptionType.connectionError
+                ? 'Unable to connect to Saffar server. Please ensure the backend is running at ${Strings.baseApiUrl}.'
+                : (e.message ?? 'Driver sign in failed')),
       );
     }
   }
@@ -187,9 +196,18 @@ class DriverRepo {
         message: data['error']?['message']?.toString() ?? 'Driver sign up failed',
       );
     } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? (e.response?.data['error']?['message']?.toString())
+          : null;
       throw CustomException(
-        code: e.response?.data?['error']?['code']?.toString(),
-        message: e.response?.data?['error']?['message']?.toString() ?? e.message,
+        code: e.response?.data is Map
+            ? (e.response?.data['error']?['code']?.toString())
+            : 'NETWORK_ERROR',
+        message: msg ??
+            (e.type == DioExceptionType.connectionTimeout ||
+                    e.type == DioExceptionType.connectionError
+                ? 'Unable to connect to Saffar server. Please ensure the backend is running at ${Strings.baseApiUrl}.'
+                : (e.message ?? 'Driver sign in failed')),
       );
     }
   }
@@ -211,9 +229,18 @@ class DriverRepo {
         message: data['error']?['message']?.toString() ?? 'Failed to verify driver account',
       );
     } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? (e.response?.data['error']?['message']?.toString())
+          : null;
       throw CustomException(
-        code: e.response?.data?['error']?['code']?.toString(),
-        message: e.response?.data?['error']?['message']?.toString() ?? e.message,
+        code: e.response?.data is Map
+            ? (e.response?.data['error']?['code']?.toString())
+            : 'NETWORK_ERROR',
+        message: msg ??
+            (e.type == DioExceptionType.connectionTimeout ||
+                    e.type == DioExceptionType.connectionError
+                ? 'Unable to connect to Saffar server. Please ensure the backend is running at ${Strings.baseApiUrl}.'
+                : (e.message ?? 'Driver sign in failed')),
       );
     }
   }
@@ -244,9 +271,18 @@ class DriverRepo {
         message: data['error']?['message']?.toString() ?? 'Failed to reset password',
       );
     } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? (e.response?.data['error']?['message']?.toString())
+          : null;
       throw CustomException(
-        code: e.response?.data?['error']?['code']?.toString(),
-        message: e.response?.data?['error']?['message']?.toString() ?? e.message,
+        code: e.response?.data is Map
+            ? (e.response?.data['error']?['code']?.toString())
+            : 'NETWORK_ERROR',
+        message: msg ??
+            (e.type == DioExceptionType.connectionTimeout ||
+                    e.type == DioExceptionType.connectionError
+                ? 'Unable to connect to Saffar server. Please ensure the backend is running at ${Strings.baseApiUrl}.'
+                : (e.message ?? 'Driver sign in failed')),
       );
     }
   }
@@ -313,7 +349,6 @@ class DriverRepo {
     try {
       final payload = <String, dynamic>{
         'is_online': isOnline,
-        'active': isOnline,
         if (latitude != null) 'latitude': latitude,
         if (longitude != null) 'longitude': longitude,
         if (heading != null) 'heading': heading,
@@ -328,9 +363,12 @@ class DriverRepo {
       final data = response.data as Map<String, dynamic>;
       return Driver.fromMap(Map<String, dynamic>.from(data['driver']));
     } on DioException catch (e) {
+      final networkErrorMsg = (e.type == DioExceptionType.connectionError || e.type == DioExceptionType.connectionTimeout)
+          ? 'Unable to connect to Saffar server. Please check your network connection.'
+          : 'Failed to toggle availability';
       throw CustomException(
-        code: e.response?.data?['error']?['code']?.toString(),
-        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to toggle availability',
+        code: e.response?.data?['error']?['code']?.toString() ?? 'NETWORK_ERROR',
+        message: e.response?.data?['error']?['message']?.toString() ?? networkErrorMsg,
       );
     }
   }
@@ -443,6 +481,26 @@ class DriverRepo {
     } on DioException catch (e) {
       throw CustomException(
         message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to fetch trip details',
+      );
+    }
+  }
+
+  /// Fetches authoritative trip receipt from PostgreSQL for driver
+  Future<Map<String, dynamic>> getTripReceipt(String token, String rideId) async {
+    try {
+      final response = await _dio.get(
+        '${Strings.baseApiUrl}/driver/rides/$rideId/receipt',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      if (response.statusCode == 200 && response.data != null) {
+        final data = response.data as Map<String, dynamic>;
+        return data['receipt'] is Map ? Map<String, dynamic>.from(data['receipt'] as Map) : data;
+      }
+      throw CustomException(message: 'Failed to retrieve trip receipt');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to load trip receipt',
       );
     }
   }
@@ -831,6 +889,93 @@ class DriverRepo {
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  // ─── Subscription APIs ─────────────────────────────────
+
+  /// Fetch all active subscription plans configured by Super Admin
+  Future<List<Map<String, dynamic>>> getSubscriptionPlans() async {
+    try {
+      final response = await _dio.get('${Strings.baseApiUrl}/subscription/plans');
+      final data = response.data as Map<String, dynamic>;
+      if (data['success'] == true && data['plans'] is List) {
+        return (data['plans'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+      return [];
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to fetch subscription plans',
+      );
+    }
+  }
+
+  /// Create Razorpay order for driver subscription
+  Future<Map<String, dynamic>> createSubscriptionOrder(String token, String planId) async {
+    try {
+      final response = await _dio.post(
+        '${Strings.baseApiUrl}/driver/subscription/create-order',
+        data: {'plan_id': planId},
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      final data = response.data as Map<String, dynamic>;
+      if (data['success'] == true) {
+        if (data['order'] is Map) {
+          return Map<String, dynamic>.from(data['order'] as Map);
+        }
+        return data;
+      }
+      throw CustomException(message: data['message']?.toString() ?? 'Failed to create subscription order');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to create subscription order',
+      );
+    }
+  }
+
+  /// Verify Razorpay signature and submit subscription for admin approval
+  Future<Map<String, dynamic>> verifySubscriptionPayment(
+    String token, {
+    required String razorpayOrderId,
+    required String razorpayPaymentId,
+    required String razorpaySignature,
+    required String planId,
+  }) async {
+    try {
+      final response = await _dio.post(
+        '${Strings.baseApiUrl}/driver/subscription/verify-payment',
+        data: {
+          'razorpay_order_id': razorpayOrderId,
+          'razorpay_payment_id': razorpayPaymentId,
+          'razorpay_signature': razorpaySignature,
+          'plan_id': planId,
+        },
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      return response.data as Map<String, dynamic>;
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Payment verification failed',
+      );
+    }
+  }
+
+  /// Get driver subscription status & history
+  Future<Map<String, dynamic>> getSubscriptionStatus(String token) async {
+    try {
+      final response = await _dio.get(
+        '${Strings.baseApiUrl}/driver/subscription/status',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      return response.data as Map<String, dynamic>;
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to load subscription status',
+      );
     }
   }
 }

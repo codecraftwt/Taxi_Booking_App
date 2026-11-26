@@ -148,8 +148,8 @@ class DriverPickupCubit extends Cubit<DriverPickupState> {
   }
 
   /// Verify Passenger Ride-Start OTP and transition ride to Trip Started
-  Future<bool> verifyOtpAndStartTrip(String token, String otp) async {
-    final rideId = state.rideId;
+  Future<bool> verifyOtpAndStartTrip(String token, String otp, {String? targetRideId}) async {
+    final rideId = targetRideId ?? state.rideId;
     if (rideId == null) return false;
 
     emit(state.copyWith(isActionLoading: true, clearError: true));

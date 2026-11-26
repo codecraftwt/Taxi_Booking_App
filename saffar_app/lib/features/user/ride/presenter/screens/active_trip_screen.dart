@@ -15,6 +15,7 @@ import 'package:saffar_app/features/user/presenter/screens/user_support_screen.d
 import 'package:saffar_app/features/ride/presenter/screens/rate_review_driver_screen.dart';
 import 'package:saffar_app/features/ride/services/customer_socket_service.dart';
 import 'package:saffar_app/features/user/data/repositories/user_repo.dart';
+import 'package:saffar_app/features/home/presenter/screens/home.dart';
 
 class ActiveTripScreen extends StatefulWidget {
   const ActiveTripScreen({
@@ -193,7 +194,7 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
           ElevatedButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.of(context).pushNamedAndRemoveUntil('/home', (route) => false);
+              Navigator.of(context).pushNamedAndRemoveUntil(HomeScreen.routeName, (route) => false);
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Palette.primary,
@@ -228,6 +229,21 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
         final cancelledBy = statusRes['cancelled_by']?.toString() ?? 'driver';
         final reason = statusRes['cancellation_reason']?.toString() ?? 'Ride was cancelled';
         _showCancellationDialog(cancelledBy, reason);
+      } else if (statusRes['status'] == 'completed') {
+        _statusPollTimer?.cancel();
+        final finalFare = statusRes['final_fare'] != null ? '₹${statusRes['final_fare']}' : widget.fare;
+        Navigator.pushReplacementNamed(
+          context,
+          RateReviewDriverScreen.routeName,
+          arguments: {
+            'ride_id': widget.rideId,
+            'driver_name': widget.driverName,
+            'vehicle_model': widget.vehicleName,
+            'vehicle_number': widget.vehicleNumber,
+            'fare_paid': finalFare,
+            'pickup_address': widget.pickupSpot,
+          },
+        );
       }
     } catch (_) {}
   }
@@ -412,23 +428,23 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                   reason: 'User cancelled from active trip screen',
                 );
                 if (mounted) {
-                  Navigator.pop(context);
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(res['message']?.toString() ?? 'Ride cancelled successfully'),
                       backgroundColor: Palette.neutral,
                     ),
                   );
+                  Navigator.pushNamedAndRemoveUntil(context, HomeScreen.routeName, (route) => false);
                 }
               } catch (e) {
                 if (mounted) {
-                  Navigator.pop(context);
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text('Ride cancelled: $e'),
                       backgroundColor: Palette.neutral,
                     ),
                   );
+                  Navigator.pushNamedAndRemoveUntil(context, HomeScreen.routeName, (route) => false);
                 }
               }
             },

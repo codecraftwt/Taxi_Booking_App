@@ -10,6 +10,10 @@ class DriverEarningsCubit extends Cubit<DriverEarningsState> {
 
   final DriverRepo _driverRepo = sl<DriverRepo>();
 
+  /// Convenience alias for fetchEarningsSummary
+  Future<void> fetchEarnings(String token, {String period = 'today'}) =>
+      fetchEarningsSummary(token, period: period);
+
   /// Fetch earnings summary and history for a given period or custom date range
   Future<void> fetchEarningsSummary(
     String token, {

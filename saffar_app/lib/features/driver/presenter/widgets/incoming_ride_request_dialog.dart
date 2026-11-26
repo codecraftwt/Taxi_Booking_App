@@ -16,8 +16,8 @@ class IncomingRideRequestDialog extends StatefulWidget {
 
   final RideRequest request;
 
-  static Future<void> show(BuildContext context, RideRequest request) async {
-    await showModalBottomSheet(
+  static Future<bool?> show(BuildContext context, RideRequest request) async {
+    return await showModalBottomSheet<bool>(
       context: context,
       isDismissible: false,
       enableDrag: false,
@@ -31,6 +31,7 @@ class IncomingRideRequestDialog extends StatefulWidget {
 }
 
 class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> with SingleTickerProviderStateMixin {
+  late int _totalSeconds;
   late int _remainingSeconds;
   Timer? _countdownTimer;
   bool _isExpired = false;
@@ -38,7 +39,8 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
   @override
   void initState() {
     super.initState();
-    _remainingSeconds = widget.request.secondsLeft > 0 ? widget.request.secondsLeft : 45;
+    _totalSeconds = widget.request.secondsLeft > 0 ? widget.request.secondsLeft : 15;
+    _remainingSeconds = _totalSeconds;
     _startTimer();
   }
 
@@ -51,14 +53,23 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
           _remainingSeconds = 0;
           _isExpired = true;
         });
-        Future.delayed(const Duration(seconds: 2), () {
-          if (mounted) {
-            context.read<RideRequestCubit>().dismissActiveRequest();
-            Navigator.of(context).pop();
-          }
-        });
+        _handleExpiration();
       } else {
         setState(() => _remainingSeconds--);
+      }
+    });
+  }
+
+  void _handleExpiration() {
+    final token = context.read<DriverCubit>().state.token;
+    if (token != null) {
+      // Explicitly reject/expire the offer on backend so coordinator moves forward immediately
+      context.read<RideRequestCubit>().rejectRide(token, widget.request.rideId);
+    }
+    Future.delayed(const Duration(milliseconds: 1500), () {
+      if (mounted) {
+        context.read<RideRequestCubit>().dismissActiveRequest();
+        Navigator.of(context).pop(false);
       }
     });
   }
@@ -70,6 +81,17 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
   }
 
   Future<void> _onAccept() async {
+    if (_isExpired || _remainingSeconds <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This ride request has expired.'),
+          backgroundColor: Palette.error,
+        ),
+      );
+      Navigator.of(context).pop(false);
+      return;
+    }
+
     _countdownTimer?.cancel();
     final token = context.read<DriverCubit>().state.token;
     if (token == null) return;
@@ -78,7 +100,6 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
     if (!mounted) return;
 
     if (acceptedRide != null) {
-      Navigator.of(context).pop(); // Dismiss bottom sheet
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('🎉 Ride accepted! Navigating to pickup...'),
@@ -86,14 +107,11 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
         ),
       );
 
-      // Navigate to driver pickup navigation screen
-      Navigator.pushNamed(
-        context,
-        DriverPickupNavigationScreen.routeName,
-        arguments: {
-          'ride_id': widget.request.rideId,
-        },
-      );
+      // Return true to caller so the stable Dashboard Navigator pushes DriverPickupNavigationScreen!
+      Navigator.of(context).pop(true);
+    } else {
+      // Acceptance rejected on server (e.g. expired or taken by another driver)
+      Navigator.of(context).pop(false);
     }
   }
 
@@ -104,14 +122,14 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
       context.read<RideRequestCubit>().rejectRide(token, widget.request.rideId);
     }
     if (mounted) {
-      Navigator.of(context).pop();
+      Navigator.of(context).pop(false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final req = widget.request;
-    final progress = _remainingSeconds / 45.0;
+    final progress = _totalSeconds > 0 ? (_remainingSeconds / _totalSeconds) : 0.0;
 
     return BlocListener<RideRequestCubit, RideRequestState>(
       listener: (context, state) {
@@ -119,7 +137,7 @@ class _IncomingRideRequestDialogState extends State<IncomingRideRequestDialog> w
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(state.error!), backgroundColor: Palette.error),
           );
-          Navigator.of(context).pop();
+          Navigator.of(context).pop(false);
         }
       },
       child: Container(

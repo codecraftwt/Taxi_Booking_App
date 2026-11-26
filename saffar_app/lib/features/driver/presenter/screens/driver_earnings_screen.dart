@@ -431,20 +431,27 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.tune_rounded, size: 16, color: Palette.primary),
-              const SizedBox(width: 8),
-              Text(
-                'Custom Range: $startStr to $endStr',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: Palette.primary,
+          Expanded(
+            child: Row(
+              children: [
+                const Icon(Icons.tune_rounded, size: 16, color: Palette.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Custom Range: $startStr to $endStr',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Palette.primary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           InkWell(
             onTap: () {
               setState(() {
@@ -548,9 +555,11 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
                 children: [
                   _statItem('Gross Fare', '₹${state.grossEarnings.toStringAsFixed(2)}'),
                   _statItem(
-                    'Platform Fee (15%)',
-                    '- ₹${state.platformCommission.toStringAsFixed(2)}',
-                    textColor: const Color(0xFFFBBF24),
+                    state.platformCommission > 0 ? 'Platform Fee' : 'Platform Fee (0%)',
+                    state.platformCommission > 0
+                        ? '- ₹${state.platformCommission.toStringAsFixed(2)}'
+                        : '₹0.00',
+                    textColor: state.platformCommission > 0 ? const Color(0xFFFBBF24) : const Color(0xFF4ADE80),
                   ),
                   _statItem('Net Take-Home', '₹${state.netEarnings.toStringAsFixed(2)}', textColor: const Color(0xFF4ADE80)),
                 ],
@@ -704,34 +713,36 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
                   children: [
                     // Booking ID, Date, and Net Badge
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF16A34A).withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: const Icon(Icons.arrow_downward_rounded, color: Color(0xFF16A34A), size: 18),
-                            ),
-                            const SizedBox(width: 10),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '#$bookingId',
-                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-                                ),
-                                Text(
-                                  dateStr,
-                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
-                                ),
-                              ],
-                            ),
-                          ],
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF16A34A).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.arrow_downward_rounded, color: Color(0xFF16A34A), size: 18),
                         ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '#${bookingId.length > 8 ? bookingId.substring(0, 8).toUpperCase() : bookingId}',
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                dateStr,
+                                style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
@@ -800,12 +811,18 @@ class _DriverEarningsScreenState extends State<DriverEarningsScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFF1F5F9),
+                            color: commission > 0 ? const Color(0xFFF1F5F9) : const Color(0xFFDCFCE7),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
-                            'Platform Fee: ₹${commission.toStringAsFixed(2)}',
-                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.blueGrey),
+                            commission > 0
+                                ? 'Platform Fee: ₹${commission.toStringAsFixed(2)}'
+                                : '0% Commission (Subscribed)',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: commission > 0 ? Colors.blueGrey : const Color(0xFF15803D),
+                            ),
                           ),
                         ),
                         const Row(

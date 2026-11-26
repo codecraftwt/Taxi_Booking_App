@@ -7,6 +7,7 @@ import 'package:saffar_app/core/models/driver.dart';
 import 'package:saffar_app/core/palette.dart';
 import 'package:saffar_app/features/driver/presenter/cubits/driver_cubit.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_vehicles_screen.dart';
+import 'package:saffar_app/features/driver/presenter/screens/driver_subscription_status_screen.dart';
 import 'package:saffar_app/features/authentication/presenter/screens/role_selection_screen.dart';
 
 class DriverProfileScreen extends StatefulWidget {
@@ -744,6 +745,19 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                   _buildSectionCard(
                     title: 'Account & Verification',
                     items: [
+                      _settingRow(
+                        context,
+                        Icons.card_membership_rounded,
+                        'Subscription Plan',
+                        (driver?.subscriptionStatus ?? 'none').toUpperCase().replaceAll('_', ' '),
+                        isHighlight: (driver?.subscriptionStatus ?? 'none').toLowerCase() == 'active',
+                        onTap: () {
+                          Navigator.pushNamed(context, DriverSubscriptionStatusScreen.routeName).then((_) {
+                            context.read<DriverCubit>().refreshProfile();
+                          });
+                        },
+                      ),
+                      const Divider(),
                       _settingRow(
                         context,
                         Icons.verified_user_rounded,

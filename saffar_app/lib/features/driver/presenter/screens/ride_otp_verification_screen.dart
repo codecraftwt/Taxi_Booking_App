@@ -73,7 +73,11 @@ class _RideOtpVerificationScreenState extends State<RideOtpVerificationScreen> {
     final token = context.read<DriverCubit>().state.token;
     if (token == null) return;
 
-    final success = await context.read<DriverPickupCubit>().verifyOtpAndStartTrip(token, otp);
+    final success = await context.read<DriverPickupCubit>().verifyOtpAndStartTrip(
+      token,
+      otp,
+      targetRideId: widget.rideId,
+    );
     if (!mounted) return;
 
     if (success) {

@@ -67,18 +67,28 @@ class MapMarkerWidgets {
     );
   }
 
+  static String _formatMarkerLabel(String label) {
+    if (label.isEmpty) return 'LOCATION';
+    final parts = label.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    if (parts.isEmpty) return label;
+    if (parts.length == 1) return parts[0];
+    return '${parts[0]}, ${parts[1]}';
+  }
+
   /// Pickup pin (Green with pin stem)
   static Marker buildPickupMarker(LatLng position, {String label = 'PICKUP'}) {
+    final cleanLabel = _formatMarkerLabel(label);
     return Marker(
       point: position,
-      width: 80,
-      height: 60,
+      width: 130,
+      height: 80,
       alignment: Alignment.topCenter,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            constraints: const BoxConstraints(maxWidth: 124),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
             decoration: BoxDecoration(
               color: Palette.success,
               borderRadius: BorderRadius.circular(6),
@@ -91,22 +101,26 @@ class MapMarkerWidgets {
               ],
             ),
             child: Text(
-              label,
+              cleanLabel,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 9,
                 fontWeight: FontWeight.w800,
+                height: 1.15,
               ),
             ),
           ),
           const SizedBox(height: 2),
           Container(
-            width: 28,
-            height: 28,
+            width: 26,
+            height: 26,
             decoration: BoxDecoration(
               color: Palette.success,
               shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 2.5),
+              border: Border.all(color: Colors.white, width: 2),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withOpacity(0.2),
@@ -118,7 +132,7 @@ class MapMarkerWidgets {
             child: const Icon(
               Icons.my_location,
               color: Colors.white,
-              size: 14,
+              size: 13,
             ),
           ),
         ],
@@ -128,16 +142,18 @@ class MapMarkerWidgets {
 
   /// Destination pin (Red with pin stem)
   static Marker buildDestinationMarker(LatLng position, {String label = 'DROP-OFF'}) {
+    final cleanLabel = _formatMarkerLabel(label);
     return Marker(
       point: position,
-      width: 80,
-      height: 60,
+      width: 130,
+      height: 80,
       alignment: Alignment.topCenter,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            constraints: const BoxConstraints(maxWidth: 124),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
             decoration: BoxDecoration(
               color: Palette.error,
               borderRadius: BorderRadius.circular(6),
@@ -150,22 +166,26 @@ class MapMarkerWidgets {
               ],
             ),
             child: Text(
-              label,
+              cleanLabel,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 9,
                 fontWeight: FontWeight.w800,
+                height: 1.15,
               ),
             ),
           ),
           const SizedBox(height: 2),
           Container(
-            width: 28,
-            height: 28,
+            width: 26,
+            height: 26,
             decoration: BoxDecoration(
               color: Palette.error,
               shape: BoxShape.circle,
-              border: Border.all(color: Colors.white, width: 2.5),
+              border: Border.all(color: Colors.white, width: 2),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withOpacity(0.2),
@@ -177,7 +197,7 @@ class MapMarkerWidgets {
             child: const Icon(
               Icons.location_on,
               color: Colors.white,
-              size: 16,
+              size: 14,
             ),
           ),
         ],

@@ -13,7 +13,7 @@ class User {
     this.totalRides = 0,
     this.rating = 4.92,
     this.memberSince = 'Member since March 2023',
-    this.savedPlacesCount = 2,
+    this.savedPlacesCount = 0,
   });
 
   final String id;
@@ -64,7 +64,7 @@ class User {
       totalRides: parseInt(map['totalRides'] ?? map['total_rides'], 0),
       rating: parseDouble(map['rating'], 4.92),
       memberSince: (map['memberSince'] ?? map['member_since'])?.toString() ?? 'Member since March 2023',
-      savedPlacesCount: parseInt(map['savedPlacesCount'] ?? map['saved_places_count'], 2),
+      savedPlacesCount: parseInt(map['savedPlacesCount'] ?? map['saved_places_count'], 0),
     );
   }
 

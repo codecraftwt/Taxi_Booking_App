@@ -19,4 +19,7 @@ class CustomException implements Exception {
       message: Err.message.userNotLoggedIn,
     );
   }
+
+  @override
+  String toString() => message ?? code ?? 'An error occurred';
 }

@@ -59,14 +59,17 @@ class _AdminCustomersScreenState extends State<AdminCustomersScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Customer Directory', style: AdminTheme.headingLarge),
-                  const SizedBox(height: 4),
-                  Text('All registered passenger accounts ($_totalCustomers total)', style: AdminTheme.bodySecondary),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Customer Directory', style: AdminTheme.headingLarge),
+                    const SizedBox(height: 4),
+                    Text('All registered passenger accounts ($_totalCustomers total)', style: AdminTheme.bodySecondary),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               ElevatedButton.icon(
                 onPressed: _fetchCustomers,
                 style: ElevatedButton.styleFrom(

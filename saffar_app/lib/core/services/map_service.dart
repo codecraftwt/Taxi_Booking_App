@@ -12,12 +12,18 @@ class MapService {
   TileLayer buildTileLayer() {
     return TileLayer(
       urlTemplate: MapConfig.tileUrlTemplate,
+      fallbackUrl: MapConfig.fallbackTileUrlTemplate,
+      subdomains: MapConfig.tileSubdomains,
       userAgentPackageName: MapConfig.userAgentPackageName,
       maxZoom: MapConfig.maxZoom,
       minZoom: MapConfig.minZoom,
-      tileProvider: NetworkTileProvider(),
+      tileProvider: NetworkTileProvider(
+        headers: {
+          'User-Agent': 'SaffarTaxiApp/1.0 (${MapConfig.userAgentPackageName}; contact@saffar.app)',
+        },
+      ),
       errorTileCallback: (tile, error, stackTrace) {
-        debugPrint('Tile loading warning for tile $tile: $error');
+        // Handled silently: flutter_map automatically falls back to fallbackUrl
       },
     );
   }
@@ -37,12 +43,25 @@ class MapService {
     try {
       final bounds = LatLngBounds.fromPoints(points);
       final camera = mapController.camera;
+
+      // Guard: If camera size is zero or invalid (e.g. before initial layout completes)
+      if (camera.nonRotatedSize.x <= 0 || camera.nonRotatedSize.y <= 0) {
+        mapController.move(bounds.center, MapConfig.defaultZoom);
+        return;
+      }
+
       final mapCamera = CameraFit.bounds(
         bounds: bounds,
         padding: padding,
       ).fit(camera);
 
-      mapController.move(mapCamera.center, mapCamera.zoom);
+      // Guard against NaN or Infinity zoom values causing _clampToNativeZoom crashes
+      if (mapCamera.zoom.isNaN || mapCamera.zoom.isInfinite) {
+        mapController.move(bounds.center, MapConfig.defaultZoom);
+      } else {
+        final clampedZoom = mapCamera.zoom.clamp(MapConfig.minZoom, MapConfig.maxZoom);
+        mapController.move(mapCamera.center, clampedZoom);
+      }
     } catch (e) {
       debugPrint('Error fitting camera bounds: $e');
       mapController.move(points.first, MapConfig.defaultZoom);

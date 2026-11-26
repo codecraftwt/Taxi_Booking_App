@@ -90,22 +90,27 @@ class DriverTripEarningDetailsScreen extends StatelessWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            'BOOKING #$bookingId',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.5,
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'BOOKING #${bookingId.length > 8 ? bookingId.substring(0, 8).toUpperCase() : bookingId}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.5,
+                              ),
                             ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
@@ -297,9 +302,13 @@ class DriverTripEarningDetailsScreen extends StatelessWidget {
 
                     // Platform Commission
                     _buildAccountingRow(
-                      'Platform Commission ($commissionPercent%)',
-                      '- ₹${platformCommission.toStringAsFixed(2)}',
-                      valueColor: const Color(0xFFD97706),
+                      platformCommission > 0
+                          ? 'Platform Commission ($commissionPercent%)'
+                          : 'Platform Commission (0% Subscription)',
+                      platformCommission > 0
+                          ? '- ₹${platformCommission.toStringAsFixed(2)}'
+                          : '₹0.00 (Zero Commission)',
+                      valueColor: platformCommission > 0 ? const Color(0xFFD97706) : const Color(0xFF16A34A),
                     ),
 
                     if (otherDeductions > 0) ...[

@@ -17,7 +17,7 @@ class RideRequest {
     required this.vehicleType,
     this.otp,
     required this.expiresAt,
-    this.secondsLeft = 45,
+    this.secondsLeft = 15,
   });
 
   final String requestId;
@@ -46,9 +46,9 @@ class RideRequest {
     try {
       parsedExpires = map['expires_at'] != null
           ? DateTime.parse(map['expires_at'].toString())
-          : DateTime.now().add(const Duration(seconds: 45));
+          : DateTime.now().add(const Duration(seconds: 15));
     } catch (_) {
-      parsedExpires = DateTime.now().add(const Duration(seconds: 45));
+      parsedExpires = DateTime.now().add(const Duration(seconds: 15));
     }
 
     double? parseDbl(dynamic val) {
@@ -59,9 +59,14 @@ class RideRequest {
 
     final double fareVal = parseDbl(map['fare'] ?? map['price']) ?? 135.0;
 
-    int remaining = map['seconds_left'] != null
-        ? int.tryParse(map['seconds_left'].toString()) ?? 45
-        : parsedExpires.difference(DateTime.now()).inSeconds;
+    int remaining;
+    if (map['expires_in_seconds'] != null) {
+      remaining = int.tryParse(map['expires_in_seconds'].toString()) ?? 15;
+    } else if (map['seconds_left'] != null) {
+      remaining = int.tryParse(map['seconds_left'].toString()) ?? 15;
+    } else {
+      remaining = parsedExpires.difference(DateTime.now()).inSeconds;
+    }
     if (remaining < 0) remaining = 0;
 
     return RideRequest(

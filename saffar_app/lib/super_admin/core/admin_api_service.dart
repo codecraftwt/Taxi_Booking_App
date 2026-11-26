@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:saffar_app/core/constants/strings.dart';
 
 class AdminApiService {
   AdminApiService._();
@@ -15,13 +16,7 @@ class AdminApiService {
   bool get isAuthenticated => _token != null && _token!.isNotEmpty;
 
   void init() {
-    String base = "http://localhost:5000/api/admin";
-    if (dotenv.isInitialized) {
-      final envBase = dotenv.env['BASE_API_URL'];
-      if (envBase != null && envBase.isNotEmpty) {
-        base = envBase.replaceAll('/api', '') + '/api/admin';
-      }
-    }
+    String base = '${Strings.baseApiUrl}/admin';
 
     _dio = Dio(
       BaseOptions(
@@ -117,13 +112,21 @@ class AdminApiService {
   }
 
   Future<bool> deleteDriver(String driverId) async {
-    final res = await _dio.delete('/drivers/$driverId');
-    return res.data['success'] == true;
+    try {
+      final res = await _dio.delete('/drivers/$driverId');
+      return res.data['success'] == true;
+    } catch (e) {
+      return false;
+    }
   }
 
   Future<bool> deleteAllDrivers() async {
-    final res = await _dio.delete('/drivers/purge-all');
-    return res.data['success'] == true;
+    try {
+      final res = await _dio.delete('/drivers/purge-all');
+      return res.data['success'] == true;
+    } catch (e) {
+      return false;
+    }
   }
 
   Future<Map<String, dynamic>> getDocuments({
@@ -160,37 +163,6 @@ class AdminApiService {
     return List<dynamic>.from(res.data['data']['drivers'] ?? []);
   }
 
-  Future<List<dynamic>> getFares() async {
-    final res = await _dio.get('/fares');
-    return List<dynamic>.from(res.data['data'] ?? []);
-  }
-
-  Future<bool> updateFare(String category, Map<String, dynamic> fareData) async {
-    final res = await _dio.put('/fares/$category', data: fareData);
-    return res.data['success'] == true;
-  }
-
-  Future<Map<String, dynamic>> getRides({
-    String status = 'all',
-    String? search,
-    int page = 1,
-    int limit = 15,
-  }) async {
-    final queryParams = <String, dynamic>{
-      'status': status,
-      'page': page,
-      'limit': limit,
-    };
-    if (search != null && search.trim().isNotEmpty) queryParams['search'] = search.trim();
-    final res = await _dio.get('/rides', queryParameters: queryParams);
-    return Map<String, dynamic>.from(res.data['data']);
-  }
-
-  Future<bool> cancelRide(String rideId, String reason) async {
-    final res = await _dio.post('/rides/$rideId/cancel', data: {'reason': reason});
-    return res.data['success'] == true;
-  }
-
   Future<Map<String, dynamic>> getFinanceOverview() async {
     final res = await _dio.get('/finance/overview');
     return Map<String, dynamic>.from(res.data['data']);
@@ -223,6 +195,59 @@ class AdminApiService {
   Future<bool> createStaff(Map<String, dynamic> staffData) async {
     final res = await _dio.post('/staff', data: staffData);
     return res.data['success'] == true;
+  }
+
+  // --- Subscription Management ---
+
+  Future<Map<String, dynamic>> getSubscriptions({
+    String status = 'all',
+    String? search,
+    int page = 1,
+    int limit = 20,
+  }) async {
+    final queryParams = <String, dynamic>{
+      'status': status,
+      'page': page,
+      'limit': limit,
+    };
+    if (search != null && search.trim().isNotEmpty) queryParams['search'] = search.trim();
+    final res = await _dio.get('/subscriptions', queryParameters: queryParams);
+    return Map<String, dynamic>.from(res.data);
+  }
+
+  Future<List<dynamic>> getPendingSubscriptions() async {
+    final res = await _dio.get('/subscriptions/pending');
+    return List<dynamic>.from(res.data['pending_applications'] ?? []);
+  }
+
+  Future<bool> approveSubscription(String subscriptionId) async {
+    final res = await _dio.post('/subscriptions/$subscriptionId/approve');
+    return res.data['success'] == true;
+  }
+
+  Future<bool> rejectSubscription(String subscriptionId, String reason) async {
+    final res = await _dio.post('/subscriptions/$subscriptionId/reject', data: {'reason': reason});
+    return res.data['success'] == true;
+  }
+
+  Future<List<dynamic>> getSubscriptionPlans() async {
+    final res = await _dio.get('/subscription-plans');
+    return List<dynamic>.from(res.data['plans'] ?? []);
+  }
+
+  Future<bool> createSubscriptionPlan(Map<String, dynamic> planData) async {
+    final res = await _dio.post('/subscription-plans', data: planData);
+    return res.data['success'] == true;
+  }
+
+  Future<bool> updateSubscriptionPlan(String planId, Map<String, dynamic> planData) async {
+    final res = await _dio.put('/subscription-plans/$planId', data: planData);
+    return res.data['success'] == true;
+  }
+
+  Future<Map<String, dynamic>> getSubscriptionRevenue() async {
+    final res = await _dio.get('/subscription-revenue');
+    return Map<String, dynamic>.from(res.data);
   }
 }
 

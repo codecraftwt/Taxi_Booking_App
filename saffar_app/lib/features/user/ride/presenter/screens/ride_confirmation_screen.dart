@@ -15,6 +15,8 @@ import 'package:saffar_app/features/location/data/repositories/location_repo.dar
 import 'package:saffar_app/features/search_places_and_get_route/data/repositories/map_route_repo.dart';
 import 'package:saffar_app/features/ride/presenter/screens/active_trip_screen.dart';
 import 'package:saffar_app/features/user/presenter/cubits/user_cubit.dart';
+import 'package:saffar_app/features/user/ride/presenter/widgets/searching_driver_sheet.dart';
+import 'package:saffar_app/features/user/ride/presenter/screens/searching_for_driver_screen.dart';
 
 class RideOptionItem {
   const RideOptionItem({
@@ -117,9 +119,88 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
     return '${_parsedDistanceKm.toStringAsFixed(1)} km';
   }
 
+  int getVehicleDurationMinutes(String optionId, double distanceKm) {
+    final isHighway = distanceKm >= 15.0;
+    double speedKmh;
+    switch (optionId.toLowerCase()) {
+      case 'bike':
+        speedKmh = isHighway ? 50.0 : 32.0;
+        break;
+      case 'auto':
+        speedKmh = isHighway ? 38.0 : 22.0;
+        break;
+      case 'mini':
+      case 'car':
+        speedKmh = isHighway ? 65.0 : 26.0;
+        break;
+      case 'sedan':
+        speedKmh = isHighway ? 72.0 : 28.0;
+        break;
+      default:
+        speedKmh = isHighway ? 50.0 : 24.0;
+    }
+    final hours = distanceKm / speedKmh;
+    return math.max(3, (hours * 60).round());
+  }
+
+  String _formatDuration(int mins) {
+    if (mins < 60) {
+      return '$mins mins';
+    }
+    final hrs = mins ~/ 60;
+    final remMins = mins % 60;
+    if (remMins == 0) {
+      return '$hrs hr';
+    }
+    return '${hrs}h ${remMins}m';
+  }
+
+  String _formatDropTime(int durationMins) {
+    final dropTime = DateTime.now().add(Duration(minutes: durationMins));
+    final hour = dropTime.hour > 12 ? dropTime.hour - 12 : (dropTime.hour == 0 ? 12 : dropTime.hour);
+    final minute = dropTime.minute.toString().padLeft(2, '0');
+    final period = dropTime.hour >= 12 ? 'PM' : 'AM';
+    return 'Drop $hour:$minute $period';
+  }
+
   String get _displayDurationText {
-    final mins = math.max(3, (_parsedDistanceKm * 2.5).round());
-    return '$mins mins';
+    final mins = getVehicleDurationMinutes(_selectedOptionId, _parsedDistanceKm);
+    return _formatDuration(mins);
+  }
+
+  LatLng get _initialMapCenter {
+    if (_routePoints.isNotEmpty) {
+      return LatLngBounds.fromPoints(_routePoints).center;
+    }
+    return LatLng(
+      (_pickupLocation.latitude + _destinationLocation.latitude) / 2,
+      (_pickupLocation.longitude + _destinationLocation.longitude) / 2,
+    );
+  }
+
+  void _fitRouteBounds() {
+    if (!mounted) return;
+    final pts = _routePoints.isNotEmpty
+        ? _routePoints
+        : [_pickupLocation, _destinationLocation];
+    if (pts.isEmpty) return;
+
+    void attemptFit() {
+      if (!mounted) return;
+      try {
+        MapService.instance.fitCameraToBounds(
+          _mapController,
+          pts,
+          padding: const EdgeInsets.only(top: 80, bottom: 20, left: 50, right: 50),
+        );
+      } catch (e) {
+        debugPrint('[RideConfirmation] fitCameraToBounds error: $e');
+      }
+    }
+
+    attemptFit();
+    Future.delayed(const Duration(milliseconds: 200), attemptFit);
+    Future.delayed(const Duration(milliseconds: 500), attemptFit);
   }
 
   @override
@@ -135,11 +216,7 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
         ? LatLng(widget.destLat!, widget.destLon!)
         : MapConfig.defaultCenter;
 
-    if (widget.pickupLat == null || widget.pickupLon == null) {
-      _acquireCurrentPickupGps();
-    } else {
-      _loadRoute();
-    }
+    _initializeLocationsAndLoadRoute();
 
     _buildOptionsFromFares(null);
     _fetchLiveFares();
@@ -181,25 +258,29 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
       }
     }
 
-    int calcPrice(Map<String, dynamic>? f, double defaultBase, double defaultPerKm, double defaultMin) {
+    int calcPrice(Map<String, dynamic>? f, double defaultBase, double defaultPerKm, double defaultMin, int durationMins) {
       final base = (f?['base_fare'] as num?)?.toDouble() ?? defaultBase;
       final perKm = (f?['per_km'] as num?)?.toDouble() ?? defaultPerKm;
       final perMin = (f?['per_minute'] as num?)?.toDouble() ?? 1.5;
       final minFare = (f?['minimum_fare'] as num?)?.toDouble() ?? defaultMin;
-      final estDuration = math.max(1, (_parsedDistanceKm * 2.5).round());
-      final total = base + (_parsedDistanceKm * perKm) + (estDuration * perMin);
+      final total = base + (_parsedDistanceKm * perKm) + (durationMins * perMin);
       return math.max(minFare.round(), total.round());
     }
+
+    final bikeMins = getVehicleDurationMinutes('bike', _parsedDistanceKm);
+    final autoMins = getVehicleDurationMinutes('auto', _parsedDistanceKm);
+    final carMins = getVehicleDurationMinutes('mini', _parsedDistanceKm);
+    final sedanMins = getVehicleDurationMinutes('sedan', _parsedDistanceKm);
 
     final bikeFare = findFare('Bike');
     final autoFare = findFare('Auto');
     final carFare = findFare('Car');
     final sedanFare = findFare('Prime Sedan') ?? findFare('Sedan');
 
-    final bikeP = calcPrice(bikeFare, 20.0, 8.0, 30.0);
-    final autoP = calcPrice(autoFare, 30.0, 12.0, 40.0);
-    final carP = calcPrice(carFare, 50.0, 15.0, 70.0);
-    final sedanP = calcPrice(sedanFare, 70.0, 18.0, 90.0);
+    final bikeP = calcPrice(bikeFare, 20.0, 8.0, 30.0, bikeMins);
+    final autoP = calcPrice(autoFare, 30.0, 12.0, 40.0, autoMins);
+    final carP = calcPrice(carFare, 50.0, 15.0, 70.0, carMins);
+    final sedanP = calcPrice(sedanFare, 70.0, 18.0, 90.0, sedanMins);
 
     _options = [
       RideOptionItem(
@@ -209,8 +290,8 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
         badgeBg: const Color(0xFFE0F2FE),
         badgeTextColor: const Color(0xFF0369A1),
         capacity: 1,
-        etaText: '2 min',
-        featureText: 'Drop 09:45 AM',
+        etaText: '2 min away',
+        featureText: _formatDropTime(bikeMins),
         price: bikeP,
         originalPrice: bikeP > 30 ? bikeP + 15 : null,
         icon: Icons.two_wheeler_rounded,
@@ -224,8 +305,8 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
         badgeBg: const Color(0xFFFFEDD5),
         badgeTextColor: const Color(0xFFC2410C),
         capacity: 3,
-        etaText: '3 min',
-        featureText: 'Eco-friendly',
+        etaText: '3 min away',
+        featureText: _formatDropTime(autoMins),
         price: autoP,
         bottomTag: 'Eco Save',
         bottomTagColor: const Color(0xFF10B981),
@@ -237,8 +318,8 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
         id: 'mini',
         name: 'Mini Cab',
         capacity: 4,
-        etaText: '4 min',
-        featureText: 'AC Compact',
+        etaText: '4 min away',
+        featureText: _formatDropTime(carMins),
         price: carP,
         bottomTag: 'Standard',
         bottomTagColor: const Color(0xFF64748B),
@@ -250,8 +331,8 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
         id: 'sedan',
         name: 'Prime Sedan',
         capacity: 4,
-        etaText: '6 min',
-        featureText: 'AC Premium',
+        etaText: '6 min away',
+        featureText: _formatDropTime(sedanMins),
         price: sedanP,
         icon: Icons.local_taxi_rounded,
         iconBg: const Color(0xFFF1F5F9),
@@ -260,49 +341,76 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
     ];
   }
 
-  Future<void> _acquireCurrentPickupGps() async {
-    try {
-      final loc = await sl<LocationRepo>().getCurrentLatLng();
-      if (loc != null && mounted) {
-        setState(() {
-          _pickupLocation = loc;
-        });
-        _loadRoute();
+  Future<void> _initializeLocationsAndLoadRoute() async {
+    // 1. Acquire pickup GPS if missing
+    if (widget.pickupLat == null || widget.pickupLon == null) {
+      try {
+        final loc = await sl<LocationRepo>().getCurrentLatLng();
+        if (loc != null && mounted) {
+          setState(() {
+            _pickupLocation = loc;
+          });
+        }
+      } catch (_) {}
+    }
+
+    // 2. Validate destination coordinates:
+    // If destination coords were omitted, or if destination was set to the default center / pickup
+    // while the destinationText is a specific destination (like Ichalkaranji, etc.), geocode destinationText!
+    final bool destCoordsMissing = widget.destLat == null || widget.destLon == null;
+    final bool sameCoords = (_destinationLocation.latitude - _pickupLocation.latitude).abs() < 0.001 &&
+        (_destinationLocation.longitude - _pickupLocation.longitude).abs() < 0.001;
+    final bool isDefaultCenter = (_destinationLocation.latitude - MapConfig.defaultCenter.latitude).abs() < 0.001 &&
+        (_destinationLocation.longitude - MapConfig.defaultCenter.longitude).abs() < 0.001;
+
+    final destText = widget.destinationText.trim();
+    if (destText.isNotEmpty && (destCoordsMissing || sameCoords || (isDefaultCenter && !destText.toLowerCase().contains('station')))) {
+      try {
+        final matches = await sl<RideRepo>().searchPlaces(
+          destText,
+          latitude: _pickupLocation.latitude,
+          longitude: _pickupLocation.longitude,
+        );
+        if (matches.isNotEmpty) {
+          final first = matches.first;
+          final dLat = (first['lat'] as num?)?.toDouble();
+          final dLon = (first['lon'] as num?)?.toDouble();
+          if (dLat != null && dLon != null && mounted) {
+            setState(() {
+              _destinationLocation = LatLng(dLat, dLon);
+            });
+          }
+        }
+      } catch (e) {
+        debugPrint('[RideConfirmation] Geocode destination error: $e');
       }
-    } catch (_) {}
+    }
+
+    // 3. Load full route with exact road distance and waypoints
+    await _loadRoute();
   }
 
   Future<void> _loadRoute() async {
     try {
-      final points = await sl<MapRouteRepo>().getPointsFromSourceToDestination(
+      final routeInfo = await sl<MapRouteRepo>().getRouteDetails(
         _pickupLocation,
         _destinationLocation,
+        vehicleType: _selectedOption.name,
       );
-      if (mounted && points.isNotEmpty) {
-        setState(() {
-          _routePoints = points;
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          MapService.instance.fitCameraToBounds(
-            _mapController,
-            points,
-            padding: const EdgeInsets.all(70),
-          );
-        });
-      }
 
-      // Compute exact road distance and duration for accurate pricing
-      final distMeters = await sl<MapRouteRepo>().getDistanceInMetersFromSourceToDestination(
-        _pickupLocation,
-        _destinationLocation,
-      );
-      if (mounted && distMeters > 0) {
+      if (mounted) {
         setState(() {
-          _calculatedRouteKm = distMeters / 1000.0;
+          _routePoints = routeInfo.points;
+          _calculatedRouteKm = routeInfo.distanceKm;
         });
+
+        _buildOptionsFromFares(null);
         _fetchLiveFares();
+        _fitRouteBounds();
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[RideConfirmation] Error loading route: $e');
+    }
   }
 
   RideOptionItem get _selectedOption => _options.firstWhere(
@@ -341,12 +449,13 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.qr_code_rounded, color: Palette.primary),
-              title: const Text('UPI (GPay / PhonePe / Paytm)'),
-              trailing: _selectedPayment == 'UPI'
+              title: const Text('Online / UPI / Card (Razorpay)'),
+              subtitle: const Text('Pay driver securely via Razorpay', style: TextStyle(fontSize: 12)),
+              trailing: _selectedPayment == 'Online (Razorpay)' || _selectedPayment == 'UPI'
                   ? const Icon(Icons.check_circle, color: Palette.primary)
                   : null,
               onTap: () {
-                setState(() => _selectedPayment = 'UPI');
+                setState(() => _selectedPayment = 'Online (Razorpay)');
                 Navigator.pop(ctx);
               },
             ),
@@ -402,6 +511,10 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
         price: selected.price.toDouble(),
         sourceAddress: widget.pickupText,
         destinationAddress: widget.destinationText,
+        sourceLat: _pickupLocation.latitude,
+        sourceLon: _pickupLocation.longitude,
+        destLat: _destinationLocation.latitude,
+        destLon: _destinationLocation.longitude,
         paymentMethod: 'Paid via $_selectedPayment',
       );
 
@@ -411,22 +524,47 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
       final otp = res['otp']?.toString() ?? '';
       final driver = res['driver'] as Map<String, dynamic>?;
 
+      void navigateToActiveTrip(Map<String, dynamic> d) {
+        Navigator.pushReplacementNamed(
+          context,
+          ActiveTripScreen.routeName,
+          arguments: {
+            'ride_id': rideId,
+            'otp': otp,
+            'driver_name': d['name'] ?? 'Driver',
+            'vehicle_name': d['vehicle_name'] ?? d['vehicle_model'] ?? selected.name,
+            'vehicle_number': d['vehicle_number'] ?? '',
+            'driver_trips': d['total_trips'] ?? '',
+            'driver_rating': d['rating']?.toString() ?? '5.0',
+            'driver_phone': d['phone'] ?? '',
+            'driver_image_url': d['image_url'],
+            'ride_type': '${selected.name} Ride',
+            'fare': '₹${selected.price}.00',
+            'pickup_spot': widget.pickupText,
+          },
+        );
+      }
+
+      // If driver was immediately assigned (direct assignment)
+      if (driver != null) {
+        navigateToActiveTrip(driver);
+        return;
+      }
+
+      // Real-time matching dispatch: navigate directly to dedicated SearchingForDriverScreen
       Navigator.pushReplacementNamed(
         context,
-        ActiveTripScreen.routeName,
+        SearchingForDriverScreen.routeName,
         arguments: {
           'ride_id': rideId,
           'otp': otp,
-          'driver_name': driver?['name'] ?? 'Driver',
-          'vehicle_name': driver?['vehicle_name'] ?? selected.name,
-          'vehicle_number': driver?['vehicle_number'] ?? '',
-          'driver_trips': driver?['total_trips'] ?? '',
-          'driver_rating': driver?['rating']?.toString() ?? '5.0',
-          'driver_phone': driver?['phone'] ?? '',
-          'driver_image_url': driver?['image_url'],
-          'ride_type': '${selected.name} Ride',
-          'fare': '₹${selected.price}.00',
-          'pickup_spot': widget.pickupText,
+          'vehicle_type': selected.name,
+          'fare': selected.price.toDouble(),
+          'pickup_address': widget.pickupText,
+          'destination_address': widget.destinationText,
+          'distance_text': widget.distanceText,
+          'duration_text': widget.durationText,
+          'payment_method': _selectedPayment,
         },
       );
     } catch (e) {
@@ -464,23 +602,27 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
                   FlutterMap(
                     mapController: _mapController,
                     options: MapOptions(
-                      initialCenter: const LatLng(17.4415, 78.3735),
-                      initialZoom: 13.5,
+                      initialCenter: _initialMapCenter,
+                      initialZoom: 11.0,
+                      onMapReady: () {
+                        _fitRouteBounds();
+                      },
                     ),
                     children: [
                       MapService.instance.buildTileLayer(),
-                      if (_routePoints.isNotEmpty)
-                        PolylineLayer(
-                          polylines: [
-                            Polyline(
-                              points: _routePoints,
-                              color: MapConfig.routeColor,
-                              strokeWidth: 4.5,
-                              borderColor: Colors.white,
-                              borderStrokeWidth: 2.0,
-                            ),
-                          ],
-                        ),
+                      PolylineLayer(
+                        polylines: [
+                          Polyline(
+                            points: _routePoints.isNotEmpty
+                                ? _routePoints
+                                : [_pickupLocation, _destinationLocation],
+                            color: MapConfig.routeColor,
+                            strokeWidth: 4.8,
+                            borderColor: Colors.white,
+                            borderStrokeWidth: 2.0,
+                          ),
+                        ],
+                      ),
                       MarkerLayer(
                         markers: [
                           MapMarkerWidgets.buildPickupMarker(
@@ -544,7 +686,7 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
                     right: 14,
                     child: GestureDetector(
                       onTap: () {
-                        _mapController.move(const LatLng(17.4415, 78.3735), 13.5);
+                        _fitRouteBounds();
                       },
                       child: Container(
                         width: 38,
@@ -612,29 +754,34 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.circle, color: Color(0xFF10B981), size: 9),
-                          const SizedBox(width: 8),
-                          Text(
-                            widget.pickupText,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: Palette.neutral,
+                          const Icon(Icons.circle, color: Color(0xFF10B981), size: 8),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              widget.pickupText,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Palette.neutral,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          const Icon(Icons.arrow_forward_rounded,
-                              size: 14, color: Color(0xFF64748B)),
-                          const SizedBox(width: 8),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6),
+                            child: Icon(Icons.arrow_forward_rounded,
+                                size: 14, color: Color(0xFF64748B)),
+                          ),
                           Container(
-                            width: 9,
-                            height: 9,
+                            width: 8,
+                            height: 8,
                             decoration: BoxDecoration(
                               color: const Color(0xFFFF6B00),
                               borderRadius: BorderRadius.circular(2),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
                           Expanded(
                             child: Text(
                               widget.destinationText,
@@ -647,6 +794,7 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          const SizedBox(width: 6),
                           GestureDetector(
                             onTap: () => Navigator.pop(context),
                             child: Container(
@@ -702,6 +850,7 @@ class _RideConfirmationScreenState extends State<RideConfirmationScreen> {
                           setState(() {
                             _selectedOptionId = option.id;
                           });
+                          _loadRoute();
                         },
                         child: Container(
                           margin: const EdgeInsets.only(bottom: 8),

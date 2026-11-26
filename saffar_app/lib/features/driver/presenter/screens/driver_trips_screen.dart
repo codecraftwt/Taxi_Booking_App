@@ -20,6 +20,7 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> with SingleTicker
   late TabController _tabController;
   final List<String> _categoryKeys = ['all', 'assigned', 'ongoing', 'completed', 'cancelled'];
   String _selectedPeriod = 'all';
+  DateTimeRange? _selectedDateRange;
 
   @override
   void initState() {
@@ -41,14 +42,55 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> with SingleTicker
     super.dispose();
   }
 
+  Future<void> _pickCustomDateRange() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(now.year - 2),
+      lastDate: DateTime(now.year + 1),
+      initialDateRange: _selectedDateRange ??
+          DateTimeRange(
+            start: now.subtract(const Duration(days: 7)),
+            end: now,
+          ),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: Palette.primary,
+              onPrimary: Colors.white,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (picked != null) {
+      setState(() {
+        _selectedDateRange = picked;
+        _selectedPeriod = 'custom';
+      });
+      _fetchRides();
+    }
+  }
+
   void _fetchRides() {
     final token = context.read<DriverCubit>().state.token;
     if (token != null) {
       final category = _categoryKeys[_tabController.index];
+      String? fromDate;
+      String? toDate;
+      if (_selectedPeriod == 'custom' && _selectedDateRange != null) {
+        fromDate = _selectedDateRange!.start.toIso8601String();
+        toDate = _selectedDateRange!.end.toIso8601String();
+      }
       context.read<DriverRidesCubit>().fetchRides(
         token,
         status: category == 'all' ? null : category,
-        period: _selectedPeriod == 'all' ? null : _selectedPeriod,
+        period: _selectedPeriod == 'all' || _selectedPeriod == 'custom' ? null : _selectedPeriod,
+        fromDate: fromDate,
+        toDate: toDate,
       );
     }
   }
@@ -115,9 +157,13 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> with SingleTicker
                     const SizedBox(width: 8),
                     _periodChip('Today', 'today'),
                     const SizedBox(width: 8),
+                    _periodChip('Yesterday', 'yesterday'),
+                    const SizedBox(width: 8),
                     _periodChip('This Week', 'this_week'),
                     const SizedBox(width: 8),
                     _periodChip('This Month', 'this_month'),
+                    const SizedBox(width: 8),
+                    _customRangeChip(),
                   ],
                 ),
               ),
@@ -203,6 +249,47 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> with SingleTicker
             fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
             color: isSelected ? Colors.white : Colors.grey.shade800,
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _customRangeChip() {
+    final isSelected = _selectedPeriod == 'custom';
+    String label = 'Custom Range';
+    if (_selectedPeriod == 'custom' && _selectedDateRange != null) {
+      final s = DateFormat('dd MMM').format(_selectedDateRange!.start);
+      final e = DateFormat('dd MMM').format(_selectedDateRange!.end);
+      label = '$s - $e';
+    }
+
+    return GestureDetector(
+      onTap: _pickCustomDateRange,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? Palette.primary : const Color(0xFFF1F3F5),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.date_range_rounded,
+              size: 14,
+              color: isSelected ? Colors.white : Colors.grey.shade800,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? Colors.white : Colors.grey.shade800,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -329,7 +416,9 @@ class _DriverTripsScreenState extends State<DriverTripsScreen> with SingleTicker
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Booking #$bookingId',
+                        'Booking #${bookingId.length > 8 ? bookingId.substring(0, 8).toUpperCase() : bookingId}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,

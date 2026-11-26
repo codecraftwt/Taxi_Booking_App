@@ -6,6 +6,8 @@ import 'package:latlong2/latlong.dart';
 import 'package:location/location.dart';
 import 'package:saffar_app/core/config/map_config.dart';
 import 'package:saffar_app/core/constants/nums.dart';
+import 'package:saffar_app/core/models/driver.dart';
+import 'package:saffar_app/core/models/ride_request.dart';
 import 'package:saffar_app/core/palette.dart';
 import 'package:saffar_app/core/service_locator.dart';
 import 'package:saffar_app/core/services/map_service.dart';
@@ -16,6 +18,8 @@ import 'package:saffar_app/features/driver/presenter/cubits/driver_dashboard_cub
 import 'package:saffar_app/features/driver/presenter/screens/driver_active_trip_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_pickup_navigation_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_vehicles_screen.dart';
+import 'package:saffar_app/features/driver/presenter/screens/driver_subscription_plans_screen.dart';
+import 'package:saffar_app/features/driver/presenter/screens/driver_subscription_status_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/ride_otp_verification_screen.dart';
 import 'package:saffar_app/features/driver/services/driver_location_service.dart';
 import 'package:saffar_app/features/driver/presenter/cubits/ride_request_cubit.dart';
@@ -23,9 +27,10 @@ import 'package:saffar_app/features/driver/presenter/widgets/incoming_ride_reque
 import 'package:saffar_app/features/driver/services/driver_socket_service.dart';
 
 class DriverDashboardScreen extends StatefulWidget {
-  const DriverDashboardScreen({Key? key}) : super(key: key);
+  const DriverDashboardScreen({Key? key, this.onNavigateTab}) : super(key: key);
 
   static const String routeName = '/driver_dashboard';
+  final void Function(int index)? onNavigateTab;
 
   @override
   State<DriverDashboardScreen> createState() => _DriverDashboardScreenState();
@@ -33,8 +38,12 @@ class DriverDashboardScreen extends StatefulWidget {
 
 class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   bool _hasActiveTrip = false;
+  bool _isRequestDialogShowing = false;
   late final MapController _dashMapController;
   Timer? _statusPollingTimer;
+  Timer? _pendingRequestsTimer;
+  bool _isMapReady = false;
+  LatLng? _pendingMapMovePos;
 
   @override
   void initState() {
@@ -44,20 +53,47 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     _initSocketAndRequestListener();
     _acquireInitialDriverLocation();
     _setupStatusPolling();
+    _setupPendingRequestsPolling();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkActiveTripAndRestore();
     });
   }
 
+  void _setupPendingRequestsPolling() {
+    _pendingRequestsTimer?.cancel();
+    _pendingRequestsTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted) {
+        final state = context.read<DriverCubit>().state;
+        if (state.currentDriver?.isOnline == true && state.token != null) {
+          context.read<RideRequestCubit>().fetchPendingRequests(state.token!);
+        }
+      }
+    });
+  }
+
+  void _safeMoveMap(LatLng pos, double zoom) {
+    if (_isMapReady) {
+      try {
+        _dashMapController.move(pos, zoom);
+      } catch (e) {
+        debugPrint('[DRIVER DASHBOARD] Map move error: $e');
+      }
+    } else {
+      _pendingMapMovePos = pos;
+    }
+  }
+
   void _setupStatusPolling() {
     _statusPollingTimer?.cancel();
-    _statusPollingTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _statusPollingTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       if (mounted) {
         final driver = context.read<DriverCubit>().state.currentDriver;
-        if (driver != null && driver.verificationStatus.toLowerCase() != 'approved') {
-          context.read<DriverCubit>().refreshProfile();
-        } else if (driver != null && driver.verificationStatus.toLowerCase() == 'approved') {
-          _statusPollingTimer?.cancel();
+        if (driver != null) {
+          final isKycApproved = driver.verificationStatus.toLowerCase() == 'approved';
+          final isSubActive = driver.subscriptionStatus.toLowerCase() == 'active';
+          if (!isKycApproved || !isSubActive) {
+            context.read<DriverCubit>().refreshProfile();
+          }
         }
       }
     });
@@ -68,7 +104,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       final loc = await DriverLocationService.instance.getCurrentLocation();
       if (loc != null && loc.latitude != null && loc.longitude != null && mounted) {
         final pos = LatLng(loc.latitude!, loc.longitude!);
-        _dashMapController.move(pos, 15.0);
+        _safeMoveMap(pos, 15.0);
         setState(() {});
       }
     } catch (e) {
@@ -135,8 +171,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       final driver = context.read<DriverCubit>().state.currentDriver;
       final token = context.read<DriverCubit>().state.token;
       if (driver != null) {
-        DriverSocketService.instance.connect(driver.id);
+        DriverSocketService.instance.connect(driver.id, token);
+        if (driver.currentLat != null && driver.currentLng != null) {
+          DriverLocationService.instance.seedInitialLocation(
+            driver.currentLat!,
+            driver.currentLng!,
+          );
+        }
         if (driver.isOnline && token != null) {
+          DriverLocationService.instance.startLocationTracking(token: token);
           context.read<RideRequestCubit>().fetchPendingRequests(token);
         }
       }
@@ -209,11 +252,32 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     }
   }
 
+  Future<void> _handleIncomingRideRequest(RideRequest req) async {
+    if (_hasActiveTrip || _isRequestDialogShowing || !mounted) return;
+    _isRequestDialogShowing = true;
+    try {
+      final accepted = await IncomingRideRequestDialog.show(context, req);
+      if (accepted == true && mounted) {
+        _hasActiveTrip = true;
+        await Navigator.pushNamed(
+          context,
+          DriverPickupNavigationScreen.routeName,
+          arguments: {'ride_id': req.rideId},
+        );
+        if (mounted) {
+          _checkActiveTripAndRestore();
+        }
+      }
+    } finally {
+      _isRequestDialogShowing = false;
+    }
+  }
+
   void _onNewIncomingRequest() {
-    if (_hasActiveTrip) return; // Guard: driver is already engaged in an active trip
+    if (_hasActiveTrip || _isRequestDialogShowing) return; // Guard: driver is already engaged in an active trip or reviewing request
     final req = DriverSocketService.instance.incomingRequestNotifier.value;
     if (req != null && mounted) {
-      IncomingRideRequestDialog.show(context, req);
+      _handleIncomingRideRequest(req);
     }
   }
 
@@ -230,6 +294,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   @override
   void dispose() {
     _statusPollingTimer?.cancel();
+    _pendingRequestsTimer?.cancel();
     DriverSocketService.instance.incomingRequestNotifier.removeListener(_onNewIncomingRequest);
     DriverSocketService.instance.alertNotificationNotifier.removeListener(_onSocketAlert);
     DriverSocketService.instance.driverStatusNotifier.removeListener(_onDriverStatusUpdated);
@@ -259,33 +324,41 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF8F9FA),
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: () async => _loadDashboard(),
-          color: Palette.primary,
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(
-              horizontal: Nums.horizontalPadding,
-              vertical: 16,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildHeader(),
-                const SizedBox(height: 14),
-                _buildVerificationNoticeBanner(),
-                _buildOnlineToggle(),
-                const SizedBox(height: 20),
-                _buildLiveDriverMapPreview(),
-                _buildPendingRequestBanner(),
-                _buildStatsCards(),
-                const SizedBox(height: 20),
-                _buildActiveRideCard(),
-                const SizedBox(height: 20),
-                _buildQuickActions(),
-                const SizedBox(height: 24),
-              ],
+      body: BlocListener<RideRequestCubit, RideRequestState>(
+        listenWhen: (prev, curr) => curr.activeRequest != null && curr.activeRequest != prev.activeRequest,
+        listener: (context, state) {
+          if (state.activeRequest != null && mounted) {
+            _handleIncomingRideRequest(state.activeRequest!);
+          }
+        },
+        child: SafeArea(
+          child: RefreshIndicator(
+            onRefresh: () async => _loadDashboard(),
+            color: Palette.primary,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.symmetric(
+                horizontal: Nums.horizontalPadding,
+                vertical: 16,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildHeader(),
+                  const SizedBox(height: 14),
+                  _buildVerificationNoticeBanner(),
+                  _buildOnlineToggle(),
+                  const SizedBox(height: 20),
+                  _buildLiveDriverMapPreview(),
+                  _buildPendingRequestBanner(),
+                  _buildStatsCards(),
+                  const SizedBox(height: 20),
+                  _buildActiveRideCard(),
+                  const SizedBox(height: 20),
+                  _buildQuickActions(),
+                  const SizedBox(height: 24),
+                ],
+              ),
             ),
           ),
         ),
@@ -382,10 +455,19 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   Future<void> _handleToggleAvailability(bool targetStatus) async {
-    final currentDriver = context.read<DriverCubit>().state.currentDriver;
-    final status = (currentDriver?.verificationStatus ?? 'pending').toLowerCase();
+    Driver? currentDriver = context.read<DriverCubit>().state.currentDriver;
+    String status = (currentDriver?.verificationStatus ?? 'pending').toLowerCase();
 
-    // Guard: Driver cannot go online if not yet approved by Super Admin
+    // If driver wants to go online and status isn't marked approved locally,
+    // refresh profile first in case Super Admin just approved it.
+    if (targetStatus && status != 'approved') {
+      await context.read<DriverCubit>().refreshProfile();
+      if (!mounted) return;
+      currentDriver = context.read<DriverCubit>().state.currentDriver;
+      status = (currentDriver?.verificationStatus ?? 'pending').toLowerCase();
+    }
+
+    // Guard 1: Driver cannot go online if not yet approved by Super Admin
     if (targetStatus && status != 'approved') {
       showDialog(
         context: context,
@@ -401,10 +483,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           content: Text(
             status == 'rejected'
                 ? 'Your driver account was not approved by Super Admin. Please contact support or update your compliance documents.'
-                : 'Your driver account is currently PENDING review by the Saffar Super Admin.\n\nYou cannot go online or accept passenger rides until your vehicle and documents are officially approved.',
+                : 'Your driver account is currently PENDING review by the Saffar Super Admin.\n\nYou cannot go online or accept passenger rides until your vehicle and documents are officially approved in the Super Admin portal.',
             style: const TextStyle(fontSize: 14, height: 1.45),
           ),
           actions: [
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await context.read<DriverCubit>().refreshProfile();
+              },
+              child: const Text('Refresh Status', style: TextStyle(color: Palette.primary, fontWeight: FontWeight.bold)),
+            ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx),
               style: ElevatedButton.styleFrom(backgroundColor: Palette.primary),
@@ -416,17 +505,38 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
       return;
     }
 
+    // Guard 2: 100% Subscription requirement
+    var subStatus = (currentDriver?.subscriptionStatus ?? 'none').toLowerCase();
+    if (targetStatus && subStatus != 'active') {
+      // Re-check profile in case admin recently approved subscription
+      await context.read<DriverCubit>().refreshProfile();
+      final refreshed = context.read<DriverCubit>().state.currentDriver;
+      subStatus = (refreshed?.subscriptionStatus ?? 'none').toLowerCase();
+      if (subStatus != 'active') {
+        _showSubscriptionRequiredDialog(subStatus);
+        return;
+      }
+    }
+
     final success = await context.read<DriverCubit>().toggleAvailability(targetStatus);
     if (success && mounted) {
       final driver = context.read<DriverCubit>().state.currentDriver;
       final token = context.read<DriverCubit>().state.token;
       if (driver != null) {
         if (targetStatus) {
-          DriverSocketService.instance.connect(driver.id);
+          DriverSocketService.instance.connect(driver.id, token);
+          if (driver.currentLat != null && driver.currentLng != null) {
+            DriverLocationService.instance.seedInitialLocation(
+              driver.currentLat!,
+              driver.currentLng!,
+            );
+          }
           if (token != null) {
+            DriverLocationService.instance.startLocationTracking(token: token);
             context.read<RideRequestCubit>().fetchPendingRequests(token);
           }
         } else {
+          DriverLocationService.instance.stopLocationTracking();
           DriverSocketService.instance.disconnect();
           context.read<RideRequestCubit>().dismissActiveRequest();
         }
@@ -480,7 +590,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 ),
               ),
               ElevatedButton(
-                onPressed: () => IncomingRideRequestDialog.show(context, req),
+                onPressed: () => _handleIncomingRideRequest(req),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFD97706),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -496,7 +606,30 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   void _showEligibilityOrPermissionDialog(String error) {
-    final isVehicleError = error.toLowerCase().contains('vehicle') || error.toLowerCase().contains('document');
+    final lower = error.toLowerCase();
+    final isVehicleError = lower.contains('vehicle') || lower.contains('document');
+    final isLocationError = lower.contains('location') || lower.contains('gps');
+    final isAccountError = lower.contains('account') || lower.contains('approval') || lower.contains('admin') || lower.contains('suspended');
+    final isNetworkError = lower.contains('connect') || lower.contains('network') || lower.contains('server');
+
+    IconData icon;
+    String title;
+    if (isVehicleError) {
+      icon = Icons.directions_car_filled_rounded;
+      title = 'Vehicle Verification Needed';
+    } else if (isLocationError) {
+      icon = Icons.location_off_rounded;
+      title = 'Location Permission Required';
+    } else if (isAccountError) {
+      icon = Icons.lock_clock_rounded;
+      title = 'Account Status';
+    } else if (isNetworkError) {
+      icon = Icons.cloud_off_rounded;
+      title = 'Connection Error';
+    } else {
+      icon = Icons.info_outline_rounded;
+      title = 'Notice';
+    }
     
     showDialog(
       context: context,
@@ -505,14 +638,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         title: Row(
           children: [
             Icon(
-              isVehicleError ? Icons.directions_car_filled_rounded : Icons.location_off_rounded,
+              icon,
               color: Palette.primary,
               size: 26,
             ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                isVehicleError ? 'Vehicle Verification Needed' : 'Location Required',
+                title,
                 style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
               ),
             ),
@@ -536,6 +669,79 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               },
               child: const Text('Manage Vehicles', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             ),
+          if (isLocationError)
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Palette.primary),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                await DriverLocationService.instance.ensureLocationPermissionAndService();
+                if (mounted) {
+                  _handleToggleAvailability(true);
+                }
+              },
+              child: const Text('Enable GPS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _showSubscriptionRequiredDialog(String subStatus) {
+    String title;
+    String message;
+    String buttonText;
+    VoidCallback onProceed;
+
+    if (subStatus == 'pending_approval') {
+      title = 'Subscription Under Review';
+      message = 'Your subscription payment was captured successfully! Super Admin is currently reviewing and verifying your subscription application.\n\nYou will be notified as soon as you are activated to go online.';
+      buttonText = 'View Status';
+      onProceed = () {
+        Navigator.pop(context);
+        Navigator.pushNamed(context, DriverSubscriptionStatusScreen.routeName);
+      };
+    } else if (subStatus == 'expired') {
+      title = 'Subscription Expired';
+      message = 'Your previous subscription period has ended. Renew your plan today to continue accepting rides with 0% platform commission.';
+      buttonText = 'Renew Subscription';
+      onProceed = () {
+        Navigator.pop(context);
+        Navigator.pushNamed(context, DriverSubscriptionPlansScreen.routeName);
+      };
+    } else {
+      title = 'Subscription Plan Required';
+      message = 'Saffar operates on a 100% Subscription Model. We charge ₹0 per-ride commission so you keep 100% of all passenger fares!\n\nTo go online and accept rides, please choose a subscription plan.';
+      buttonText = 'Explore Plans';
+      onProceed = () {
+        Navigator.pop(context);
+        Navigator.pushNamed(context, DriverSubscriptionPlansScreen.routeName);
+      };
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.card_membership_rounded, color: Palette.primary, size: 26),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+            ),
+          ],
+        ),
+        content: Text(message, style: const TextStyle(fontSize: 14, height: 1.45)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Not Now', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Palette.primary),
+            onPressed: onProceed,
+            child: Text(buttonText, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
         ],
       ),
     );
@@ -544,52 +750,194 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Widget _buildVerificationNoticeBanner() {
     return BlocBuilder<DriverCubit, DriverState>(
       builder: (context, driverState) {
-        final status = (driverState.currentDriver?.verificationStatus ?? 'pending').toLowerCase();
-        if (status == 'approved') return const SizedBox.shrink();
+        final kycStatus = (driverState.currentDriver?.verificationStatus ?? 'pending').toLowerCase();
+        final subStatus = (driverState.currentDriver?.subscriptionStatus ?? 'none').toLowerCase();
 
-        final isPending = status == 'pending';
+        // 1. Check KYC verification status first
+        if (kycStatus != 'approved') {
+          final isPending = kycStatus == 'pending';
+          return Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: isPending ? const Color(0xFFFEF3C7) : const Color(0xFFFEE2E2),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: isPending ? const Color(0xFFF59E0B) : const Color(0xFFEF4444),
+                width: 1.2,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  isPending ? Icons.pending_actions_rounded : Icons.gpp_bad_rounded,
+                  color: isPending ? const Color(0xFFD97706) : const Color(0xFFDC2626),
+                  size: 26,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isPending ? 'Account Pending Super Admin Approval' : 'Account Rejected / Inactive',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                          color: isPending ? const Color(0xFF92400E) : const Color(0xFF991B1B),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        isPending
+                            ? 'Your vehicle details & compliance documents have been submitted to Super Admin. You will be authorized to go live on duty once approved.'
+                            : 'Your driver account was not approved by Super Admin. Please contact support or update your vehicle documents.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.35,
+                          color: isPending ? const Color(0xFFB45309) : const Color(0xFFB91C1C),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        // 2. If KYC is approved, check subscription status
+        if (subStatus == 'active') {
+          return const SizedBox.shrink();
+        }
+
+        if (subStatus == 'pending_approval') {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEDE9FE),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFF8B5CF6), width: 1.2),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.hourglass_top_rounded, color: Color(0xFF7C3AED), size: 26),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Subscription Payment Verified • Pending Approval',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF5B21B6)),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'We received your subscription plan fee. Super Admin is reviewing your subscription application. Dispatch unlocks upon approval.',
+                        style: TextStyle(fontSize: 12, height: 1.35, color: Color(0xFF6D28D9)),
+                      ),
+                      const SizedBox(height: 10),
+                      ElevatedButton(
+                        onPressed: () => Navigator.pushNamed(context, DriverSubscriptionStatusScreen.routeName),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF7C3AED),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        child: const Text('View Status', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        if (subStatus == 'expired') {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEE2E2),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFEF4444), width: 1.2),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.timer_off_rounded, color: Color(0xFFDC2626), size: 26),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Subscription Expired • Renew to Go Online',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF991B1B)),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Your subscription period ended. Renew now to accept passenger bookings with 0% platform commission.',
+                        style: TextStyle(fontSize: 12, height: 1.35, color: Color(0xFFB91C1C)),
+                      ),
+                      const SizedBox(height: 10),
+                      ElevatedButton(
+                        onPressed: () => Navigator.pushNamed(context, DriverSubscriptionPlansScreen.routeName),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        child: const Text('Renew Plan', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        // None / pending payment
         return Container(
           margin: const EdgeInsets.only(bottom: 16),
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: isPending ? const Color(0xFFFEF3C7) : const Color(0xFFFEE2E2),
+            color: const Color(0xFFFEF3C7),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: isPending ? const Color(0xFFF59E0B) : const Color(0xFFEF4444),
-              width: 1.2,
-            ),
+            border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                isPending ? Icons.pending_actions_rounded : Icons.gpp_bad_rounded,
-                color: isPending ? const Color(0xFFD97706) : const Color(0xFFDC2626),
-                size: 26,
-              ),
+              const Icon(Icons.stars_rounded, color: Color(0xFFD97706), size: 26),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      isPending ? 'Account Pending Super Admin Approval' : 'Account Rejected / Inactive',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 14,
-                        color: isPending ? const Color(0xFF92400E) : const Color(0xFF991B1B),
-                      ),
+                    const Text(
+                      '100% Subscription Model: Zero Commission',
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF92400E)),
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      isPending
-                          ? 'Your vehicle details & compliance documents have been submitted to Super Admin. You will be authorized to go live on duty once approved.'
-                          : 'Your driver account was not approved by Super Admin. Please contact support or update your vehicle documents.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: isPending ? const Color(0xFFB45309) : const Color(0xFFB91C1C),
+                    const Text(
+                      'Activate a subscription plan to go online and keep 100% of all passenger fares.',
+                      style: TextStyle(fontSize: 12, height: 1.35, color: Color(0xFFB45309)),
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton(
+                      onPressed: () => Navigator.pushNamed(context, DriverSubscriptionPlansScreen.routeName),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFD97706),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        minimumSize: const Size(0, 32),
                       ),
+                      child: const Text('Choose Plan', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                     ),
                   ],
                 ),
@@ -605,7 +953,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     return BlocBuilder<DriverCubit, DriverState>(
       builder: (context, driverState) {
         final isApproved = (driverState.currentDriver?.verificationStatus ?? 'pending').toLowerCase() == 'approved';
-        final isOnline = isApproved && (driverState.currentDriver?.active ?? false);
+        final isSubscribed = (driverState.currentDriver?.subscriptionStatus ?? 'none').toLowerCase() == 'active';
+        final isEligible = isApproved && isSubscribed;
+        final isOnline = isEligible && (driverState.currentDriver?.isOnline ?? false);
         final isLoading = driverState.isLoading;
 
         return Container(
@@ -645,7 +995,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                               decoration: BoxDecoration(
                                 color: isOnline
                                     ? const Color(0xFF4ADE80)
-                                    : (isApproved ? Colors.grey.shade500 : const Color(0xFFF59E0B)),
+                                    : (!isEligible ? const Color(0xFFF59E0B) : Colors.grey.shade500),
                                 shape: BoxShape.circle,
                                 boxShadow: isOnline
                                     ? [
@@ -662,14 +1012,16 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                             Text(
                               isOnline
                                   ? 'LIVE ON DUTY'
-                                  : (!isApproved ? 'PENDING APPROVAL' : 'OFFLINE / OFF DUTY'),
+                                  : (!isApproved
+                                      ? 'PENDING KYC APPROVAL'
+                                      : (!isSubscribed ? 'SUBSCRIPTION REQUIRED' : 'OFFLINE / OFF DUTY')),
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: 0.8,
                                 color: isOnline
                                     ? const Color(0xFFBBF7D0)
-                                    : (!isApproved ? const Color(0xFFFCD34D) : Colors.grey.shade400),
+                                    : (!isEligible ? const Color(0xFFFCD34D) : Colors.grey.shade400),
                               ),
                             ),
                           ],
@@ -729,11 +1081,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                                   ],
                                 ),
                                 child: Icon(
-                                  !isApproved
+                                  !isEligible
                                       ? Icons.lock_rounded
                                       : (isOnline ? Icons.power_settings_new_rounded : Icons.power_off_outlined),
                                   size: 18,
-                                  color: !isApproved
+                                  color: !isEligible
                                       ? const Color(0xFFD97706)
                                       : (isOnline ? const Color(0xFF15803D) : Colors.grey.shade700),
                                 ),
@@ -820,7 +1172,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   Widget _buildLiveDriverMapPreview() {
     return BlocBuilder<DriverCubit, DriverState>(
       builder: (context, driverState) {
-        final isOnline = driverState.currentDriver?.active ?? false;
+        final isOnline = driverState.currentDriver?.isOnline ?? false;
         if (!isOnline) return const SizedBox.shrink();
 
         return ValueListenableBuilder<LocationData?>(
@@ -855,6 +1207,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       options: MapOptions(
                         initialCenter: driverPos,
                         initialZoom: 15.0,
+                        onMapReady: () {
+                          _isMapReady = true;
+                          if (_pendingMapMovePos != null) {
+                            _safeMoveMap(_pendingMapMovePos!, 15.0);
+                            _pendingMapMovePos = null;
+                          }
+                        },
                       ),
                       children: [
                         MapService.instance.buildTileLayer(),
@@ -877,9 +1236,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         onTap: () async {
                           final fresh = await DriverLocationService.instance.getCurrentLocation();
                           if (fresh != null && fresh.latitude != null && fresh.longitude != null) {
-                            _dashMapController.move(LatLng(fresh.latitude!, fresh.longitude!), 15.0);
+                            _safeMoveMap(LatLng(fresh.latitude!, fresh.longitude!), 15.0);
                           } else {
-                            _dashMapController.move(driverPos, 15.0);
+                            _safeMoveMap(driverPos, 15.0);
                           }
                         },
                         child: Container(
@@ -908,45 +1267,60 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     );
   }
 
+  String _formatEarnings(double amount) {
+    if (amount == amount.roundToDouble()) {
+      return '₹${amount.toInt()}';
+    }
+    return '₹${amount.toStringAsFixed(2)}';
+  }
+
   Widget _buildStatsCards() {
     return BlocBuilder<DriverDashboardCubit, DriverDashboardState>(
       builder: (context, state) {
-        if (state.isLoading) {
-          return const Center(
-            child: Padding(
-              padding: EdgeInsets.all(20),
-              child: CircularProgressIndicator(),
-            ),
-          );
-        }
-
-        return Row(
+        return Column(
           children: [
-            Expanded(
-              child: _StatCard(
-                icon: Icons.currency_rupee_rounded,
-                label: "Today's Earnings",
-                value: '₹${state.todayEarnings.toStringAsFixed(0)}',
-                color: const Color(0xFFFF6F00),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: _StatCard(
+                    icon: Icons.account_balance_wallet_rounded,
+                    label: 'Total Earnings',
+                    value: _formatEarnings(state.totalEarnings),
+                    color: const Color(0xFF219653),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _StatCard(
+                    icon: Icons.currency_rupee_rounded,
+                    label: "Today's Earnings",
+                    value: _formatEarnings(state.todayEarnings),
+                    color: const Color(0xFFFF6F00),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _StatCard(
-                icon: Icons.directions_car_rounded,
-                label: "Today's Rides",
-                value: '${state.todayRides}',
-                color: const Color(0xFF219653),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _StatCard(
-                icon: Icons.star_rounded,
-                label: 'Total Rides',
-                value: '${state.totalRides}',
-                color: const Color(0xFF6C63FF),
-              ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _StatCard(
+                    icon: Icons.directions_car_rounded,
+                    label: "Today's Rides",
+                    value: '${state.todayRides}',
+                    color: const Color(0xFF0284C7),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _StatCard(
+                    icon: Icons.star_rounded,
+                    label: 'Total Rides',
+                    value: '${state.totalRides}',
+                    color: const Color(0xFF6C63FF),
+                  ),
+                ),
+              ],
             ),
           ],
         );
@@ -1097,21 +1471,32 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               label: 'Earnings',
               color: const Color(0xFFFF6F00),
               onTap: () {
-                // Navigate to Earnings tab via shell
-                final shellState = context.findAncestorStateOfType<State>();
-                if (shellState != null && shellState.mounted) {
-                  // Will be handled by parent shell
-                }
+                widget.onNavigateTab?.call(1);
               },
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
+            _QuickAction(
+              icon: Icons.card_membership_rounded,
+              label: 'Subscription',
+              color: const Color(0xFF7C3AED),
+              onTap: () {
+                Navigator.pushNamed(context, DriverSubscriptionStatusScreen.routeName).then((_) {
+                  if (mounted) {
+                    context.read<DriverCubit>().refreshProfile();
+                  }
+                });
+              },
+            ),
+            const SizedBox(width: 10),
             _QuickAction(
               icon: Icons.history_rounded,
-              label: 'Trip History',
+              label: 'Trips',
               color: const Color(0xFF6C63FF),
-              onTap: () {},
+              onTap: () {
+                widget.onNavigateTab?.call(2);
+              },
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             _QuickAction(
               icon: Icons.help_outline_rounded,
               label: 'Support',
@@ -1168,20 +1553,31 @@ class _StatCard extends StatelessWidget {
             child: Icon(icon, color: color, size: 20),
           ),
           const SizedBox(height: 10),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: color,
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            transitionBuilder: (Widget child, Animation<double> animation) {
+              return FadeTransition(opacity: animation, child: child);
+            },
+            child: Text(
+              value,
+              key: ValueKey<String>(value),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
             ),
           ),
           const SizedBox(height: 4),
           Text(
             label,
             textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w600,
               color: Colors.grey.shade600,
             ),

@@ -28,7 +28,7 @@ class SaffarMapWidget extends StatefulWidget {
   final List<Polyline> polylines;
   final List<Marker> markers;
   final void Function(TapPosition, LatLng)? onTap;
-  final void Function(MapCamera, bool)? onPositionChanged;
+  final PositionCallback? onPositionChanged;
   final bool showRecenterButton;
   final LatLng? recenterLocation;
   final bool showZoomControls;

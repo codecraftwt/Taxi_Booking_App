@@ -1,5 +1,6 @@
 import 'package:bloc/bloc.dart';
 import 'package:flutter/foundation.dart';
+import 'package:saffar_app/core/errors/custom_exception.dart';
 import 'package:saffar_app/core/models/driver.dart';
 import 'package:saffar_app/features/driver/data/repositories/driver_repo.dart';
 import 'package:saffar_app/features/driver/services/driver_location_service.dart';
@@ -209,7 +210,12 @@ class DriverCubit extends Cubit<DriverState> {
 
       return true;
     } catch (e) {
-      final errorMsg = e.toString().replaceAll('CustomException: ', '');
+      String errorMsg;
+      if (e is CustomException) {
+        errorMsg = e.message ?? e.code ?? 'Failed to update availability';
+      } else {
+        errorMsg = e.toString().replaceAll('Exception: ', '').replaceAll("Instance of 'CustomException'", 'Failed to update availability');
+      }
       emit(state.copyWith(isLoading: false, error: errorMsg));
       return false;
     }

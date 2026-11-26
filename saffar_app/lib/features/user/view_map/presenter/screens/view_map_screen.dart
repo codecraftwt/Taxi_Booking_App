@@ -120,14 +120,10 @@ class _ViewMapScreenState extends State<ViewMapScreen>
       _topSectionAnimationController.forward();
       _bottomSectionAnimationController.forward();
 
-      final MapCamera mapCamera = CameraFit.bounds(
-        bounds: LatLngBounds(sourceLatLng, destinationLatLng),
+      MapService.instance.fitCameraToBounds(
+        _mapController,
+        [sourceLatLng, destinationLatLng],
         padding: const EdgeInsets.all(80),
-      ).fit(_mapController.camera);
-
-      _mapController.move(
-        mapCamera.center,
-        mapCamera.zoom,
       );
 
       _showRoute = true;
@@ -223,14 +219,10 @@ class _ViewMapScreenState extends State<ViewMapScreen>
       destinationPosition,
     );
 
-    final MapCamera mapCamera = CameraFit.bounds(
-      bounds: LatLngBounds(sourcePosition, destinationPosition),
+    MapService.instance.fitCameraToBounds(
+      _mapController,
+      [sourcePosition, destinationPosition],
       padding: const EdgeInsets.all(100),
-    ).fit(_mapController.camera);
-
-    _mapController.move(
-      mapCamera.center,
-      mapCamera.zoom,
     );
 
     final RideState rideState = _rideCubit.state;
@@ -360,14 +352,10 @@ class _ViewMapScreenState extends State<ViewMapScreen>
         final LatLng userPosition =
             _pickupAddress?.latLng ?? MapConfig.defaultCenter;
 
-        final MapCamera mapCamera = CameraFit.bounds(
-          bounds: LatLngBounds(vehicleSourcePosition, userPosition),
+        MapService.instance.fitCameraToBounds(
+          _mapController,
+          [vehicleSourcePosition, userPosition],
           padding: const EdgeInsets.all(90),
-        ).fit(_mapController.camera);
-
-        _mapController.move(
-          mapCamera.center,
-          mapCamera.zoom,
         );
 
         _showRoute = false;

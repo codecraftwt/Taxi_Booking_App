@@ -3,10 +3,9 @@ import '../../core/admin_theme.dart';
 import '../../core/admin_api_service.dart';
 import '../auth/admin_login_screen.dart';
 import '../dashboard/admin_dashboard_screen.dart';
+import '../subscriptions/admin_subscriptions_screen.dart';
 import '../drivers/admin_drivers_screen.dart';
 import '../documents/admin_documents_screen.dart';
-import '../fares/admin_fares_screen.dart';
-import '../rides/admin_rides_screen.dart';
 import '../finance/admin_finance_screen.dart';
 import '../customers/admin_customers_screen.dart';
 import '../audit/admin_audit_screen.dart';
@@ -93,11 +92,10 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
 
   final List<Map<String, dynamic>> _navItems = [
     {'title': 'Dashboard', 'icon': Icons.grid_view_rounded},
+    {'title': 'Subscriptions & Plans', 'icon': Icons.card_membership_rounded},
     {'title': 'Drivers & Fleet', 'icon': Icons.drive_eta_rounded},
     {'title': 'Document Verification', 'icon': Icons.assignment_turned_in_rounded},
-    {'title': 'Fares & Commission', 'icon': Icons.price_change_rounded},
-    {'title': 'Rides & Trips', 'icon': Icons.alt_route_rounded},
-    {'title': 'Finance & Settlements', 'icon': Icons.account_balance_wallet_rounded},
+    {'title': 'Finance & Revenue', 'icon': Icons.account_balance_wallet_rounded},
     {'title': 'Customers', 'icon': Icons.people_alt_rounded},
     {'title': 'Audit & Staff', 'icon': Icons.shield_rounded},
   ];
@@ -109,10 +107,9 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     super.initState();
     _pages = [
       AdminDashboardScreen(onNavigate: (index) => setState(() => _selectedIndex = index)),
+      const AdminSubscriptionsScreen(),
       const AdminDriversScreen(),
       const AdminDocumentsScreen(),
-      const AdminFaresScreen(),
-      const AdminRidesScreen(),
       const AdminFinanceScreen(),
       const AdminCustomersScreen(),
       const AdminAuditScreen(),
@@ -200,71 +197,89 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                   // Top Bar
                   Container(
                     height: 68,
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
                     decoration: const BoxDecoration(
                       color: AdminTheme.cardWhite,
                       border: Border(bottom: BorderSide(color: AdminTheme.borderSubtle)),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
+                    child: LayoutBuilder(
+                      builder: (context, barConstraints) {
+                        final isCompact = barConstraints.maxWidth < 650;
+                        return Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              _navItems[_selectedIndex]['title'] as String,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: AdminTheme.textPrimary,
-                              ),
-                            ),
-                            const SizedBox(width: 16),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: AdminTheme.successGreen.withOpacity(0.12),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: const Row(
+                            Flexible(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.circle, color: AdminTheme.successGreen, size: 8),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'Node.js & PostgreSQL Connected',
-                                    style: TextStyle(
-                                      color: AdminTheme.successGreen,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 11,
+                                  Flexible(
+                                    child: Text(
+                                      _navItems[_selectedIndex]['title'] as String,
+                                      style: const TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        color: AdminTheme.textPrimary,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                      maxLines: 1,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: AdminTheme.successGreen.withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.circle, color: AdminTheme.successGreen, size: 8),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          isCompact ? 'Connected' : 'Node.js & PostgreSQL Connected',
+                                          style: const TextStyle(
+                                            color: AdminTheme.successGreen,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                          ],
-                        ),
-                        Row(
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.notifications_none_rounded, color: AdminTheme.textSecondary),
-                              onPressed: () {},
-                            ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 12),
                             Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  adminEmail,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    color: AdminTheme.textSecondary,
-                                    fontWeight: FontWeight.w500,
+                                if (!isCompact) ...[
+                                  IconButton(
+                                    icon: const Icon(Icons.notifications_none_rounded, color: AdminTheme.textSecondary),
+                                    onPressed: () {},
                                   ),
-                                ),
-                                const SizedBox(width: 12),
+                                  const SizedBox(width: 4),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 160),
+                                    child: Text(
+                                      adminEmail,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        color: AdminTheme.textSecondary,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                      maxLines: 1,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                ],
                                 OutlinedButton.icon(
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: AdminTheme.errorRed,
                                     side: const BorderSide(color: Color(0xFFFCA5A5)),
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                   ),
                                   icon: const Icon(Icons.power_settings_new_rounded, size: 16),
@@ -274,8 +289,8 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                               ],
                             ),
                           ],
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
 

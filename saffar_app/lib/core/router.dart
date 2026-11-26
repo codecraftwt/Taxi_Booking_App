@@ -8,6 +8,7 @@ import 'package:saffar_app/features/authentication/presenter/screens/role_select
 import 'package:saffar_app/features/user/home/presenter/screens/home.dart';
 import 'package:saffar_app/features/user/ride/presenter/screens/active_trip_screen.dart';
 import 'package:saffar_app/features/user/ride/presenter/screens/ride_confirmation_screen.dart';
+import 'package:saffar_app/features/user/ride/presenter/screens/searching_for_driver_screen.dart';
 import 'package:saffar_app/features/user/ride/presenter/screens/rate_review_driver_screen.dart';
 import 'package:saffar_app/features/user/view_map/presenter/screens/view_map_screen.dart';
 import 'package:saffar_app/features/user/profile/presenter/screens/user_profile_screen.dart';
@@ -42,6 +43,8 @@ import 'package:saffar_app/features/driver/presenter/screens/driver_trip_complet
 import 'package:saffar_app/features/driver/presenter/screens/driver_cancel_ride_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_cancellation_success_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_trip_earning_details_screen.dart';
+import 'package:saffar_app/features/driver/presenter/screens/driver_subscription_plans_screen.dart';
+import 'package:saffar_app/features/driver/presenter/screens/driver_subscription_status_screen.dart';
 import 'package:saffar_app/wrapper.dart';
 
 import '../features/authentication/presenter/screens/sign_in_screen.dart';
@@ -276,11 +279,38 @@ class CustomRouter {
             vehicleType: earnArgs['vehicle_type']?.toString() ?? 'Saffar Auto',
           ),
         );
+      case DriverSubscriptionPlansScreen.routeName:
+        return MaterialPageRoute(
+          builder: (_) => const DriverSubscriptionPlansScreen(),
+        );
+      case DriverSubscriptionStatusScreen.routeName:
+        return MaterialPageRoute(
+          builder: (_) => const DriverSubscriptionStatusScreen(),
+        );
       case PaymentScreen.routeName:
         return MaterialPageRoute(
           builder: (_) => PaymentScreen(
             paymentScreenArguments:
                 settings.arguments as PaymentScreenArguments,
+          ),
+        );
+      case SearchingForDriverScreen.routeName:
+        final searchArgs = settings.arguments as Map<String, dynamic>? ?? {};
+        final dynamic rawFare = searchArgs['fare'];
+        final double fareVal = (rawFare is num)
+            ? rawFare.toDouble()
+            : (double.tryParse(rawFare?.toString() ?? '0') ?? 0.0);
+        return MaterialPageRoute(
+          builder: (_) => SearchingForDriverScreen(
+            rideId: searchArgs['ride_id']?.toString() ?? '',
+            otp: searchArgs['otp']?.toString() ?? '',
+            vehicleType: searchArgs['vehicle_type']?.toString() ?? 'Bike',
+            fare: fareVal,
+            pickupAddress: searchArgs['pickup_address']?.toString() ?? '',
+            destinationAddress: searchArgs['destination_address']?.toString() ?? '',
+            distanceText: searchArgs['distance_text']?.toString() ?? '',
+            durationText: searchArgs['duration_text']?.toString() ?? '',
+            paymentMethod: searchArgs['payment_method']?.toString() ?? 'Paid via Cash',
           ),
         );
       case ActiveTripScreen.routeName:

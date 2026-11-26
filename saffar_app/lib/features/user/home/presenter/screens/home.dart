@@ -18,6 +18,7 @@ import 'package:saffar_app/features/ride/data/repositories/ride_repo.dart';
 import 'package:saffar_app/features/ride/presenter/screens/ride_confirmation_screen.dart';
 import 'package:saffar_app/features/user/ride/services/customer_socket_service.dart';
 import 'package:saffar_app/features/ride/presenter/screens/active_trip_screen.dart';
+import 'package:saffar_app/features/user/ride/presenter/screens/searching_for_driver_screen.dart';
 import 'package:saffar_app/features/user/presenter/screens/user_profile_screen.dart';
 import 'package:saffar_app/features/user/presenter/screens/user_ride_history_screen.dart';
 import 'package:saffar_app/features/user/presenter/screens/user_support_screen.dart';
@@ -111,6 +112,29 @@ class _HomeScreenState extends State<HomeScreen> {
       final activeRide = await sl<RideRepo>().getActiveRide();
       if (activeRide != null && mounted) {
         final status = activeRide['status']?.toString();
+        if (status == 'searching' || status == 'requested') {
+          final dynamic rawFare = activeRide['estimated_fare'] ?? activeRide['price'] ?? activeRide['fare'];
+          final double fareVal = (rawFare is num)
+              ? rawFare.toDouble()
+              : (double.tryParse(rawFare?.toString() ?? '0') ?? 0.0);
+          Navigator.pushNamed(
+            context,
+            SearchingForDriverScreen.routeName,
+            arguments: {
+              'ride_id': activeRide['ride_id'] ?? activeRide['id'] ?? '',
+              'otp': activeRide['otp'] ?? '',
+              'vehicle_type': activeRide['vehicle_type'] ?? 'Bike',
+              'fare': fareVal,
+              'pickup_address': activeRide['pickup_address'] ?? '',
+              'destination_address': activeRide['destination_address'] ?? activeRide['drop_address'] ?? '',
+              'distance_text': activeRide['distance'] != null ? '${activeRide['distance']} km' : '',
+              'duration_text': '',
+              'payment_method': activeRide['payment_method'] ?? 'Paid via Cash',
+            },
+          );
+          return;
+        }
+
         const activeStatuses = ['accepted', 'reaching_pickup', 'arrived', 'in_progress', 'started'];
         if (status != null && activeStatuses.contains(status)) {
           final driverName = activeRide['driver_name']?.toString();
@@ -196,24 +220,25 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openLocationSearch({
+    String? initialPickup,
     String? initialDestination,
-    bool focusDestination = true,
+    bool focusDestination = false,
   }) {
     ChooseLocationModal.show(
       context,
-      initialPickup: _currentPickupAddress,
+      initialPickup: initialPickup ?? '',
       initialDestination: initialDestination,
       pickupLat: _userLocation.latitude,
       pickupLon: _userLocation.longitude,
       focusDestination: focusDestination,
-      onLocationSelected: (pickup, destination, distance, duration, {destLat, destLon}) {
+      onLocationSelected: (pickup, destination, distance, duration, {pickupLat, pickupLon, destLat, destLon}) {
         _openBookingScreen(
           pickupText: pickup,
           destinationText: destination,
           distanceText: distance,
           durationText: duration,
-          pickupLat: _userLocation.latitude,
-          pickupLon: _userLocation.longitude,
+          pickupLat: pickupLat ?? _userLocation.latitude,
+          pickupLon: pickupLon ?? _userLocation.longitude,
           destLat: destLat,
           destLon: destLon,
         );
@@ -908,8 +933,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final categories = _nearbyData?['categories'] as Map<String, dynamic>?;
     final bike = categories?['Bike'] as Map<String, dynamic>?;
     final auto = categories?['Auto'] as Map<String, dynamic>?;
-    final car = categories?['Mini Car'] as Map<String, dynamic>?;
-    final sedan = categories?['Sedan'] as Map<String, dynamic>?;
+    final car = (categories?['Car'] ?? categories?['Mini Car']) as Map<String, dynamic>?;
+    final sedan = (categories?['Sedan'] ?? categories?['Rentals']) as Map<String, dynamic>?;
     final int totalDrivers = _nearbyData?['total_nearby_drivers'] as int? ?? 0;
 
     final String bikeEta = bike?['eta_text']?.toString() ?? '2 mins';

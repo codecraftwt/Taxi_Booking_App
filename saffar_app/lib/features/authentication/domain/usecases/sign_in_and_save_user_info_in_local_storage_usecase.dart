@@ -28,6 +28,8 @@ class SignInAndSaveUserInLocalStorageUsecase {
       return Right(user);
     } on CustomException catch (e) {
       return Left(Failure.fromCustomException(e));
+    } catch (e) {
+      return Left(Failure(message: e.toString()));
     }
   }
 }

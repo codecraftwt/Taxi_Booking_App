@@ -13,6 +13,7 @@ import 'package:saffar_app/features/driver/presenter/cubits/driver_pickup_state.
 import 'package:saffar_app/features/driver/presenter/screens/driver_trip_completed_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_cancel_ride_screen.dart';
 import 'package:saffar_app/features/driver/services/driver_location_service.dart';
+import 'package:saffar_app/features/driver/services/driver_socket_service.dart';
 
 class DriverActiveTripScreen extends StatefulWidget {
   const DriverActiveTripScreen({
@@ -37,11 +38,31 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
   @override
   void initState() {
     super.initState();
+    DriverLocationService.instance.setActiveTripMode(true, widget.rideId);
     DriverLocationService.instance.getCurrentLocation();
     _startDurationTimer();
+    DriverSocketService.instance.activeRideCancelledNotifier.addListener(_onRideCancelledByRider);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadRideData();
     });
+  }
+
+  void _onRideCancelledByRider() {
+    final data = DriverSocketService.instance.activeRideCancelledNotifier.value;
+    if (data != null && mounted) {
+      final cancelledRideId = data['ride_id']?.toString();
+      if (cancelledRideId != null && cancelledRideId == widget.rideId) {
+        DriverSocketService.instance.activeRideCancelledNotifier.value = null;
+        DriverLocationService.instance.setActiveTripMode(false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(data['reason']?.toString() ?? 'Rider cancelled the ride.'),
+            backgroundColor: Palette.error,
+          ),
+        );
+        Navigator.of(context).pop();
+      }
+    }
   }
 
   void _startDurationTimer() {
@@ -64,6 +85,8 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
   @override
   void dispose() {
     _durationTimer?.cancel();
+    DriverSocketService.instance.activeRideCancelledNotifier.removeListener(_onRideCancelledByRider);
+    DriverLocationService.instance.setActiveTripMode(false);
     super.dispose();
   }
 
@@ -74,15 +97,11 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
   }
 
   void _fitBounds(LatLng driverPos, LatLng destPos) {
-    try {
-      final bounds = LatLngBounds.fromPoints([driverPos, destPos]);
-      _mapController.fitCamera(
-        CameraFit.bounds(
-          bounds: bounds,
-          padding: const EdgeInsets.only(top: 80, bottom: 330, left: 60, right: 60),
-        ),
-      );
-    } catch (_) {}
+    MapService.instance.fitCameraToBounds(
+      _mapController,
+      [driverPos, destPos],
+      padding: const EdgeInsets.only(top: 80, bottom: 330, left: 60, right: 60),
+    );
   }
 
   Future<void> _confirmAndCompleteRide(BuildContext context, Map<String, dynamic>? ride) async {

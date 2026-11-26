@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:saffar_app/core/constants/strings.dart';
 import 'package:saffar_app/super_admin/core/admin_api_service.dart';
 import 'package:saffar_app/super_admin/core/admin_theme.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class AdminDriversScreen extends StatefulWidget {
   const AdminDriversScreen({Key? key}) : super(key: key);
@@ -134,24 +137,39 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> with SingleTick
             onPressed: () async {
               Navigator.of(ctx).pop();
               setState(() => _isLoading = true);
-              final ok = await AdminApiService.instance.deleteAllDrivers();
-              if (mounted) {
-                if (ok) {
+              try {
+                final ok = await AdminApiService.instance.deleteAllDrivers();
+                if (mounted) {
+                  if (ok) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('All drivers permanently deleted.'),
+                        backgroundColor: AdminTheme.successGreen,
+                      ),
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Failed to delete drivers.'),
+                        backgroundColor: AdminTheme.errorRed,
+                      ),
+                    );
+                  }
+                }
+              } catch (e) {
+                if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('All drivers permanently deleted.'),
-                      backgroundColor: AdminTheme.errorRed,
-                    ),
-                  );
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Failed to delete drivers.'),
+                    SnackBar(
+                      content: Text('Error purging drivers: $e'),
                       backgroundColor: AdminTheme.errorRed,
                     ),
                   );
                 }
-                _fetchDrivers();
+              } finally {
+                if (mounted) {
+                  _currentPage = 1;
+                  await _fetchDrivers();
+                }
               }
             },
             child: const Text('Yes, Delete All Drivers'),
@@ -173,13 +191,29 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> with SingleTick
             style: ElevatedButton.styleFrom(backgroundColor: AdminTheme.errorRed, foregroundColor: Colors.white),
             onPressed: () async {
               Navigator.of(ctx).pop();
-              final ok = await AdminApiService.instance.deleteDriver(driverId);
-              if (mounted) {
-                if (ok) {
+              setState(() => _isLoading = true);
+              try {
+                final ok = await AdminApiService.instance.deleteDriver(driverId);
+                if (mounted) {
+                  if (ok) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Driver $driverName permanently deleted.'), backgroundColor: AdminTheme.successGreen),
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Failed to delete driver $driverName.'), backgroundColor: AdminTheme.errorRed),
+                    );
+                  }
+                }
+              } catch (e) {
+                if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Driver $driverName permanently deleted.'), backgroundColor: AdminTheme.errorRed),
+                    SnackBar(content: Text('Error deleting driver: $e'), backgroundColor: AdminTheme.errorRed),
                   );
-                  _fetchDrivers();
+                }
+              } finally {
+                if (mounted) {
+                  await _fetchDrivers();
                 }
               }
             },
@@ -192,134 +226,260 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> with SingleTick
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Title & Stats summary
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Driver & Fleet Management',
-                    style: TextStyle(
-                      color: AdminTheme.textPrimary,
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Complete operational control, compliance verification & account management for all drivers.',
-                    style: TextStyle(color: AdminTheme.textSecondary, fontSize: 13),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  ElevatedButton.icon(
-                    onPressed: _confirmDeleteAllDrivers,
-                    icon: const Icon(Icons.delete_sweep_rounded, size: 18),
-                    label: const Text('Purge All Drivers', style: TextStyle(fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AdminTheme.errorRed,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  ElevatedButton.icon(
-                    onPressed: _fetchDrivers,
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Refresh'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: AdminTheme.textPrimary,
-                      side: const BorderSide(color: AdminTheme.border),
-                      elevation: 0,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isNarrow = constraints.maxWidth < 850;
+        final isCompact = constraints.maxWidth < 650;
 
-          // Search & Filter Toolbar
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: AdminTheme.cardDecoration,
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 4,
-                  child: TextField(
-                    controller: _searchController,
-                    onSubmitted: (_) {
-                      _currentPage = 1;
-                      _fetchDrivers();
-                    },
-                    decoration: InputDecoration(
-                      hintText: 'Search by driver name, phone, email, or vehicle registration number...',
-                      prefixIcon: const Icon(Icons.search, size: 20, color: AdminTheme.textSecondary),
-                      suffixIcon: _searchController.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () {
-                                _searchController.clear();
+        return Container(
+          padding: EdgeInsets.all(isCompact ? 16 : 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Title & Actions Toolbar
+              if (isNarrow)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Driver & Fleet Management',
+                      style: TextStyle(
+                        color: AdminTheme.textPrimary,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Complete operational control, compliance verification & account management for all drivers.',
+                      style: TextStyle(color: AdminTheme.textSecondary, fontSize: 13),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: _confirmDeleteAllDrivers,
+                          icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                          label: const Text('Purge All Drivers', style: TextStyle(fontWeight: FontWeight.bold)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AdminTheme.errorRed,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          onPressed: _fetchDrivers,
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: const Text('Refresh'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: AdminTheme.textPrimary,
+                            side: const BorderSide(color: AdminTheme.border),
+                            elevation: 0,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Driver & Fleet Management',
+                            style: TextStyle(
+                              color: AdminTheme.textPrimary,
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Complete operational control, compliance verification & account management for all drivers.',
+                            style: TextStyle(color: AdminTheme.textSecondary, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Row(
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: _confirmDeleteAllDrivers,
+                          icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                          label: const Text('Purge All Drivers', style: TextStyle(fontWeight: FontWeight.bold)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AdminTheme.errorRed,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        ElevatedButton.icon(
+                          onPressed: _fetchDrivers,
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: const Text('Refresh'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: AdminTheme.textPrimary,
+                            side: const BorderSide(color: AdminTheme.border),
+                            elevation: 0,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 20),
+
+              // Search & Filter Toolbar
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: AdminTheme.cardDecoration,
+                child: isCompact
+                    ? Column(
+                        children: [
+                          TextField(
+                            controller: _searchController,
+                            onSubmitted: (_) {
+                              _currentPage = 1;
+                              _fetchDrivers();
+                            },
+                            decoration: InputDecoration(
+                              hintText: 'Search by driver name, phone, email, or vehicle registration number...',
+                              prefixIcon: const Icon(Icons.search, size: 20, color: AdminTheme.textSecondary),
+                              suffixIcon: _searchController.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear, size: 18),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        _fetchDrivers();
+                                      },
+                                    )
+                                  : null,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: AdminTheme.border),
+                                  ),
+                                  child: DropdownButtonHideUnderline(
+                                    child: DropdownButton<String>(
+                                      isExpanded: true,
+                                      value: _selectedCategory,
+                                      items: ['All', 'Bike', 'Auto', 'Car', 'Prime Sedan']
+                                          .map((c) => DropdownMenuItem(value: c, child: Text(c == 'All' ? 'All Vehicle Types' : c, style: const TextStyle(fontSize: 13))))
+                                          .toList(),
+                                      onChanged: (val) {
+                                        if (val != null) {
+                                          setState(() => _selectedCategory = val);
+                                          _currentPage = 1;
+                                          _fetchDrivers();
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              ElevatedButton(
+                                onPressed: () {
+                                  _currentPage = 1;
+                                  _fetchDrivers();
+                                },
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AdminTheme.primaryOrange,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                                ),
+                                child: const Text('Search'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Expanded(
+                            flex: 4,
+                            child: TextField(
+                              controller: _searchController,
+                              onSubmitted: (_) {
+                                _currentPage = 1;
                                 _fetchDrivers();
                               },
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                // Category Filter
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AdminTheme.border),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _selectedCategory,
-                      items: ['All', 'Bike', 'Auto', 'Car', 'Prime Sedan']
-                          .map((c) => DropdownMenuItem(value: c, child: Text(c == 'All' ? 'All Vehicle Types' : c, style: const TextStyle(fontSize: 13))))
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setState(() => _selectedCategory = val);
-                          _currentPage = 1;
-                          _fetchDrivers();
-                        }
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton(
-                  onPressed: () {
-                    _currentPage = 1;
-                    _fetchDrivers();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AdminTheme.primaryOrange,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                  ),
-                  child: const Text('Search'),
-                ),
-              ],
-            ),
-          ),
+                              decoration: InputDecoration(
+                                hintText: 'Search by driver name, phone, email, or vehicle registration number...',
+                                prefixIcon: const Icon(Icons.search, size: 20, color: AdminTheme.textSecondary),
+                                suffixIcon: _searchController.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(Icons.clear, size: 18),
+                                        onPressed: () {
+                                          _searchController.clear();
+                                          _fetchDrivers();
+                                        },
+                                      )
+                                    : null,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          // Category Filter
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AdminTheme.border),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: _selectedCategory,
+                                items: ['All', 'Bike', 'Auto', 'Car', 'Prime Sedan']
+                                    .map((c) => DropdownMenuItem(value: c, child: Text(c == 'All' ? 'All Vehicle Types' : c, style: const TextStyle(fontSize: 13))))
+                                    .toList(),
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setState(() => _selectedCategory = val);
+                                    _currentPage = 1;
+                                    _fetchDrivers();
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          ElevatedButton(
+                            onPressed: () {
+                              _currentPage = 1;
+                              _fetchDrivers();
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AdminTheme.primaryOrange,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                            ),
+                            child: const Text('Search'),
+                          ),
+                        ],
+                      ),
+              ),
           const SizedBox(height: 16),
 
           // Tabs
@@ -486,11 +646,16 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> with SingleTick
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Text(
-                                        'Showing $_drivers.length of $_totalDrivers total drivers',
-                                        style: const TextStyle(color: AdminTheme.textSecondary, fontSize: 12),
+                                      Flexible(
+                                        child: Text(
+                                          'Showing ${_drivers.length} of $_totalDrivers total drivers',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(color: AdminTheme.textSecondary, fontSize: 12),
+                                        ),
                                       ),
+                                      const SizedBox(width: 8),
                                       Row(
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
                                           IconButton(
                                             icon: const Icon(Icons.chevron_left, size: 20),
@@ -523,7 +688,9 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> with SingleTick
         ],
       ),
     );
-  }
+  },
+);
+}
 
   Widget _buildCategoryPill(String category) {
     Color color = Colors.orange;
@@ -644,6 +811,38 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
     }
   }
 
+  String _resolveDocumentUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.isEmpty) return '';
+    if (rawUrl.startsWith('data:image')) return rawUrl;
+
+    if (rawUrl.startsWith('/')) {
+      final base = Strings.baseApiUrl.replaceAll('/api', '');
+      return '$base$rawUrl';
+    }
+
+    if (kIsWeb ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
+      if (rawUrl.contains('10.0.2.2')) {
+        final base = Strings.baseApiUrl.replaceAll('/api', '');
+        final uri = Uri.tryParse(rawUrl);
+        if (uri != null && uri.path.isNotEmpty) {
+          return '$base${uri.path}';
+        }
+        return rawUrl
+            .replaceAll('10.0.2.2:5000', 'localhost:5000')
+            .replaceAll('10.0.2.2', 'localhost');
+      }
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
+      if (rawUrl.contains('localhost') || rawUrl.contains('127.0.0.1')) {
+        return rawUrl
+            .replaceAll('localhost', '10.0.2.2')
+            .replaceAll('127.0.0.1', '10.0.2.2');
+      }
+    }
+    return rawUrl;
+  }
+
   Future<void> _updateStatus(String action) async {
     String? reason;
     if (action == 'reject' || action == 'suspend') {
@@ -704,12 +903,17 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
 
   @override
   Widget build(BuildContext context) {
+    final screenSize = MediaQuery.of(context).size;
+    final dialogWidth = screenSize.width > 920 ? 860.0 : (screenSize.width * 0.95);
+    final dialogHeight = screenSize.height > 750 ? 680.0 : (screenSize.height * 0.92);
+
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       child: Container(
-        width: 860,
-        height: 680,
-        padding: const EdgeInsets.all(28),
+        width: dialogWidth,
+        height: dialogHeight,
+        padding: EdgeInsets.all(screenSize.width < 600 ? 16 : 24),
         child: _isLoading
             ? const Center(child: CircularProgressIndicator(color: AdminTheme.primaryOrange))
             : _error != null
@@ -784,8 +988,11 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
         ),
         const SizedBox(height: 20),
 
-        // Action Buttons Row
-        Row(
+        // Action Buttons (Responsive Wrap)
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (!isApproved)
               ElevatedButton.icon(
@@ -794,7 +1001,6 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
                 label: const Text('Approve Driver'),
                 style: ElevatedButton.styleFrom(backgroundColor: AdminTheme.success, foregroundColor: Colors.white, elevation: 0),
               ),
-            const SizedBox(width: 10),
             if (!isSuspended)
               OutlinedButton.icon(
                 onPressed: () => _updateStatus('suspend'),
@@ -809,14 +1015,12 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
                 label: const Text('Activate Account'),
                 style: ElevatedButton.styleFrom(backgroundColor: AdminTheme.success, foregroundColor: Colors.white, elevation: 0),
               ),
-            const SizedBox(width: 10),
             OutlinedButton.icon(
               onPressed: () => _updateStatus('reject'),
               icon: const Icon(Icons.cancel_outlined, size: 16),
               label: const Text('Reject Verification'),
               style: OutlinedButton.styleFrom(foregroundColor: AdminTheme.warning, side: const BorderSide(color: AdminTheme.warning)),
             ),
-            const Spacer(),
             OutlinedButton.icon(
               onPressed: () {
                 Navigator.pop(context);
@@ -901,6 +1105,8 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
                                 const SizedBox(height: 4),
                                 InkWell(
                                   onTap: () {
+                                    final rawDocUrl = doc['document_url']?.toString() ?? '';
+                                    final resolvedDocUrl = _resolveDocumentUrl(rawDocUrl);
                                     showDialog(
                                       context: context,
                                       builder: (ctx) => Dialog(
@@ -917,24 +1123,71 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
                                                     doc['document_type'].toString().replaceAll('_', ' ').toUpperCase(),
                                                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                                                   ),
-                                                  IconButton(
-                                                    icon: const Icon(Icons.close),
-                                                    onPressed: () => Navigator.pop(ctx),
+                                                  Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      if (resolvedDocUrl.startsWith('http'))
+                                                        IconButton(
+                                                          icon: const Icon(Icons.open_in_new, size: 20, color: AdminTheme.secondaryBlue),
+                                                          tooltip: 'Open in new tab',
+                                                          onPressed: () => launchUrl(Uri.parse(resolvedDocUrl), mode: LaunchMode.externalApplication),
+                                                        ),
+                                                      IconButton(
+                                                        icon: const Icon(Icons.close),
+                                                        onPressed: () => Navigator.pop(ctx),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ],
                                               ),
                                               const SizedBox(height: 12),
-                                              doc['document_url'].toString().startsWith('data:image')
+                                              resolvedDocUrl.startsWith('data:image')
                                                   ? Image.memory(
-                                                      base64Decode(doc['document_url'].toString().split(',').last),
+                                                      base64Decode(resolvedDocUrl.split(',').last),
                                                       fit: BoxFit.contain,
-                                                      height: 320,
+                                                      height: 340,
                                                     )
                                                   : Image.network(
-                                                      doc['document_url'].toString(),
+                                                      resolvedDocUrl,
                                                       fit: BoxFit.contain,
-                                                      height: 320,
-                                                      errorBuilder: (_, __, ___) => const Text('Document uploaded (preview not available)'),
+                                                      height: 340,
+                                                      loadingBuilder: (context, child, progress) {
+                                                        if (progress == null) return child;
+                                                        return const SizedBox(
+                                                          height: 200,
+                                                          child: Center(
+                                                            child: CircularProgressIndicator(color: AdminTheme.primaryOrange),
+                                                          ),
+                                                        );
+                                                      },
+                                                      errorBuilder: (_, __, ___) => Container(
+                                                        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+                                                        child: Column(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          children: [
+                                                            const Icon(Icons.description, size: 48, color: AdminTheme.secondaryBlue),
+                                                            const SizedBox(height: 10),
+                                                            const Text('Document Uploaded', style: TextStyle(fontWeight: FontWeight.bold)),
+                                                            const SizedBox(height: 6),
+                                                            Text(
+                                                              resolvedDocUrl,
+                                                              style: const TextStyle(fontSize: 11, color: AdminTheme.textSecondary),
+                                                              textAlign: TextAlign.center,
+                                                            ),
+                                                            const SizedBox(height: 12),
+                                                            if (resolvedDocUrl.startsWith('http'))
+                                                              ElevatedButton.icon(
+                                                                onPressed: () => launchUrl(Uri.parse(resolvedDocUrl), mode: LaunchMode.externalApplication),
+                                                                icon: const Icon(Icons.open_in_new, size: 16),
+                                                                label: const Text('Open in Browser'),
+                                                                style: ElevatedButton.styleFrom(
+                                                                  backgroundColor: AdminTheme.primaryOrange,
+                                                                  foregroundColor: Colors.white,
+                                                                ),
+                                                              ),
+                                                          ],
+                                                        ),
+                                                      ),
                                                     ),
                                             ],
                                           ),
@@ -990,11 +1243,13 @@ class _DriverDetailsDialogState extends State<_DriverDetailsDialog> with SingleT
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 220,
+          Expanded(
+            flex: 2,
             child: Text(label, style: const TextStyle(color: AdminTheme.textSecondary, fontSize: 13, fontWeight: FontWeight.w500)),
           ),
+          const SizedBox(width: 12),
           Expanded(
+            flex: 3,
             child: Text(value, style: const TextStyle(color: AdminTheme.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
           ),
         ],

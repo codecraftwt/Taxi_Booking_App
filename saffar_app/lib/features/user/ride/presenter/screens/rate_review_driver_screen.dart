@@ -1,8 +1,12 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:saffar_app/core/palette.dart';
 import 'package:saffar_app/core/service_locator.dart';
 import 'package:saffar_app/features/home/presenter/screens/home.dart';
 import 'package:saffar_app/features/ride/data/repositories/ride_repo.dart';
+import 'package:saffar_app/features/user/presenter/cubits/user_cubit.dart';
 import 'package:saffar_app/features/user/presenter/screens/user_support_screen.dart';
 
 class RateReviewDriverScreen extends StatefulWidget {
@@ -46,6 +50,11 @@ class RateReviewDriverScreen extends StatefulWidget {
 class _RateReviewDriverScreenState extends State<RateReviewDriverScreen> {
   final RideRepo _rideRepo = sl<RideRepo>();
   final TextEditingController _noteController = TextEditingController();
+  late Razorpay _razorpay;
+
+  bool _isProcessingPayment = false;
+  String? _razorpayPaymentId;
+  Map<String, dynamic>? _pendingOrder;
 
   double _rating = 5.0;
   final Set<String> _selectedTags = {
@@ -89,6 +98,7 @@ class _RateReviewDriverScreenState extends State<RateReviewDriverScreen> {
   @override
   void initState() {
     super.initState();
+    _initRazorpay();
     _rideId = widget.rideId;
     _driverId = widget.driverId;
     _driverName = widget.driverName;
@@ -106,10 +116,128 @@ class _RateReviewDriverScreenState extends State<RateReviewDriverScreen> {
     _fetchBackendReviewDetails();
   }
 
+  void _initRazorpay() {
+    _razorpay = Razorpay();
+    _razorpay.on(Razorpay.EVENT_PAYMENT_SUCCESS, _handlePaymentSuccess);
+    _razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, _handlePaymentError);
+    _razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
+  }
+
   @override
   void dispose() {
+    _razorpay.clear();
     _noteController.dispose();
     super.dispose();
+  }
+
+  Future<void> _payRideViaRazorpay() async {
+    if (_rideId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ride details missing. Cannot process payment.')),
+      );
+      return;
+    }
+
+    final user = context.read<UserCubit>().state.currentUser;
+    final cleanFare = _farePaid.replaceAll(RegExp(r'[^0-9.]'), '');
+    final double amount = double.tryParse(cleanFare) ?? 50.0;
+
+    setState(() => _isProcessingPayment = true);
+
+    try {
+      final orderData = await _rideRepo.createRidePaymentOrder(
+        rideId: _rideId,
+        amount: amount,
+      );
+      _pendingOrder = orderData;
+
+      final keyId = orderData['key_id']?.toString() ?? 'rzp_test_placeholder';
+      final dynamic rawAmount = orderData['amount_minor'] ?? (amount * 100).toInt();
+      final int amountMinor =
+          (rawAmount is num) ? rawAmount.toInt() : (int.tryParse(rawAmount?.toString() ?? '0') ?? 0);
+      final orderId =
+          orderData['order_id']?.toString() ?? orderData['gateway_order_id']?.toString() ?? '';
+
+      final options = {
+        'key': keyId,
+        'amount': amountMinor,
+        'name': 'Saffar Ride Payment',
+        'order_id': orderId,
+        'description':
+            'Payment for Trip #${_rideId.length > 8 ? _rideId.substring(0, 8) : _rideId}',
+        'timeout': 300,
+        'prefill': {
+          'contact': user?.phone ?? '',
+          'email': user?.email ?? 'passenger@saffar.in',
+          'name': user?.name ?? 'Passenger',
+        },
+        'theme': {
+          'color': '#F2994A',
+        },
+      };
+
+      _razorpay.open(options);
+    } catch (e) {
+      setState(() => _isProcessingPayment = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Payment initiation failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _handlePaymentSuccess(PaymentSuccessResponse response) async {
+    try {
+      final orderId = response.orderId ?? _pendingOrder?['order_id']?.toString() ?? '';
+      final paymentId = response.paymentId ?? '';
+      final signature = response.signature ?? '';
+
+      await _rideRepo.verifyRidePayment(
+        rideId: _rideId,
+        orderId: orderId,
+        paymentId: paymentId,
+        signature: signature,
+      );
+
+      if (mounted) {
+        setState(() {
+          _isProcessingPayment = false;
+          _paymentMethod = 'Paid via Razorpay';
+          _razorpayPaymentId = paymentId;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Payment of $_farePaid successful! Payment ID: $paymentId'),
+            backgroundColor: const Color(0xFF16A34A),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isProcessingPayment = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Payment verification failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  void _handlePaymentError(PaymentFailureResponse response) {
+    if (mounted) {
+      setState(() => _isProcessingPayment = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Payment cancelled or failed: ${response.message ?? "User cancelled"}'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
+  }
+
+  void _handleExternalWallet(ExternalWalletResponse response) {
+    if (mounted) setState(() => _isProcessingPayment = false);
   }
 
   Future<void> _fetchBackendReviewDetails() async {
@@ -438,7 +566,7 @@ class _RateReviewDriverScreenState extends State<RateReviewDriverScreen> {
         children: [
           // Back button
           InkWell(
-            onTap: () => Navigator.pop(context),
+            onTap: () => Navigator.pushNamedAndRemoveUntil(context, HomeScreen.routeName, (route) => false),
             borderRadius: BorderRadius.circular(20),
             child: Container(
               padding: const EdgeInsets.all(8),
@@ -683,14 +811,24 @@ class _RateReviewDriverScreenState extends State<RateReviewDriverScreen> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.account_balance_wallet_outlined, size: 18, color: Color(0xFF475569)),
+                  Icon(
+                    _paymentMethod.toLowerCase().contains('razorpay')
+                        ? Icons.verified_rounded
+                        : Icons.account_balance_wallet_outlined,
+                    size: 18,
+                    color: _paymentMethod.toLowerCase().contains('razorpay')
+                        ? const Color(0xFF16A34A)
+                        : const Color(0xFF475569),
+                  ),
                   const SizedBox(width: 6),
                   Text(
                     '$_farePaid $_paymentMethod',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
-                      color: Palette.neutral,
+                      color: _paymentMethod.toLowerCase().contains('razorpay')
+                          ? const Color(0xFF16A34A)
+                          : Palette.neutral,
                     ),
                   ),
                 ],
@@ -717,6 +855,110 @@ class _RateReviewDriverScreenState extends State<RateReviewDriverScreen> {
               ),
             ],
           ),
+
+          // Razorpay Online Payment Action Banner
+          if (!_paymentMethod.toLowerCase().contains('paid via razorpay')) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF7ED),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFFED7AA)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: Palette.primary.withOpacity(0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.qr_code_rounded, color: Palette.primary, size: 18),
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Pay Driver Online (Razorpay)',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF0F172A),
+                              ),
+                            ),
+                            Text(
+                              'Supports UPI (GPay, PhonePe, Paytm), Cards & NetBanking',
+                              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: _isProcessingPayment ? null : _payRideViaRazorpay,
+                      icon: _isProcessingPayment
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.payment_rounded, size: 18, color: Colors.white),
+                      label: Text(
+                        _isProcessingPayment ? 'Processing Payment...' : 'Pay $_farePaid via Razorpay',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Palette.primary,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFDCFCE7),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFF86EFAC)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.check_circle_rounded, color: Color(0xFF16A34A), size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Payment received by driver via Razorpay${_razorpayPaymentId != null ? ' (#$_razorpayPaymentId)' : ''}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF15803D),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

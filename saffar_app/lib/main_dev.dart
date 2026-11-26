@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:saffar_app/core/constants/strings.dart';
 import 'package:saffar_app/core/service_locator.dart';
 import 'package:saffar_app/main.dart';
 
@@ -19,6 +20,9 @@ void main() async {
 
   // Loading dev.env file.
   await dotenv.load(fileName: 'dev.env');
+
+  // Auto-resolve network endpoint for Android emulator vs real device
+  await Strings.initializeNetworkConfig();
 
   // Initializing hive with a temp sub directory.
   await Hive.initFlutter();

@@ -161,93 +161,351 @@ class _UserRideHistoryScreenState extends State<UserRideHistoryScreen> {
   void _showInvoiceDialog(TripHistoryItem trip) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Trip Receipt',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Palette.neutral,
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(ctx),
-                ),
-              ],
-            ),
-            const Divider(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  trip.vehicleType,
-                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
-                ),
-                Text(
-                  trip.fareText,
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    color: Palette.primary,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Payment Mode: ${trip.paymentText}',
-              style: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'From: ${trip.pickupText}',
-              style: const TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'To: ${trip.dropText}',
-              style: const TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('PDF Invoice downloaded to device'),
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.75,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        expand: false,
+        builder: (context, scrollController) => FutureBuilder<Map<String, dynamic>>(
+          future: sl<RideRepo>().getTripReceipt(trip.id).catchError((_) => <String, dynamic>{}),
+          builder: (context, snapshot) {
+            final receipt = snapshot.data ?? {};
+            final fareBreakdown = receipt['fare_breakdown'] is Map
+                ? Map<String, dynamic>.from(receipt['fare_breakdown'] as Map)
+                : <String, dynamic>{};
+            final metrics = receipt['metrics'] is Map
+                ? Map<String, dynamic>.from(receipt['metrics'] as Map)
+                : <String, dynamic>{};
+            final timing = receipt['timing'] is Map
+                ? Map<String, dynamic>.from(receipt['timing'] as Map)
+                : <String, dynamic>{};
+            final driver = receipt['driver'] is Map
+                ? Map<String, dynamic>.from(receipt['driver'] as Map)
+                : <String, dynamic>{};
+
+            final baseFare = (fareBreakdown['base_fare'] as num?)?.toDouble() ?? 0.0;
+            final distanceFare = (fareBreakdown['distance_fare'] as num?)?.toDouble() ?? 0.0;
+            final timeFare = (fareBreakdown['time_fare'] as num?)?.toDouble() ?? 0.0;
+            final taxes = (fareBreakdown['tax_amount'] as num?)?.toDouble() ?? 0.0;
+            final discount = (fareBreakdown['discount_amount'] as num?)?.toDouble() ?? 0.0;
+            final finalFare = (fareBreakdown['final_fare'] as num?)?.toDouble() ??
+                (double.tryParse(trip.fareText.replaceAll('₹', '')) ?? 0.0);
+
+            final actualKm = (metrics['actual_distance_km'] as num?)?.toDouble() ??
+                (metrics['estimated_distance_km'] as num?)?.toDouble();
+            final durationMins = (metrics['duration_minutes'] as num?)?.toInt() ??
+                (timing['duration_minutes'] as num?)?.toInt();
+
+            return SingleChildScrollView(
+              controller: scrollController,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 5,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                     ),
-                  );
-                },
-                icon: const Icon(Icons.download),
-                label: const Text('Download Invoice PDF'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Palette.primary,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
                   ),
-                ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Official Trip Receipt',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              color: Palette.neutral,
+                            ),
+                          ),
+                          Text(
+                            'Ride ID: ${trip.id.length > 12 ? trip.id.substring(0, 12) : trip.id}',
+                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                          ),
+                        ],
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 24),
+                  if (snapshot.connectionState == ConnectionState.waiting)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else ...[
+                    // Total Fare Card
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                trip.vehicleType,
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Payment: ${trip.paymentText}',
+                                style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            '₹${finalFare.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800,
+                              color: Palette.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Itemized Fare Breakdown
+                    const Text(
+                      'Fare Breakdown',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: Column(
+                        children: [
+                          _buildReceiptRow('Base Fare', '₹${baseFare.toStringAsFixed(2)}'),
+                          const SizedBox(height: 6),
+                          _buildReceiptRow('Distance Charge', '₹${distanceFare.toStringAsFixed(2)}'),
+                          const SizedBox(height: 6),
+                          _buildReceiptRow('Time Charge', '₹${timeFare.toStringAsFixed(2)}'),
+                          if (taxes > 0) ...[
+                            const SizedBox(height: 6),
+                            _buildReceiptRow('Taxes & Levies', '₹${taxes.toStringAsFixed(2)}'),
+                          ],
+                          if (discount > 0) ...[
+                            const SizedBox(height: 6),
+                            _buildReceiptRow('Promotional Discount', '-₹${discount.toStringAsFixed(2)}', isDiscount: true),
+                          ],
+                          const Divider(height: 16),
+                          _buildReceiptRow('Total Charged', '₹${finalFare.toStringAsFixed(2)}', isBold: true),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Metrics
+                    if (actualKm != null || durationMins != null) ...[
+                      Row(
+                        children: [
+                          if (actualKm != null)
+                            Expanded(
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Actual Distance', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                    const SizedBox(height: 4),
+                                    Text('${actualKm.toStringAsFixed(1)} km', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (actualKm != null && durationMins != null) const SizedBox(width: 10),
+                          if (durationMins != null)
+                            Expanded(
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Trip Duration', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                    const SizedBox(height: 4),
+                                    Text('$durationMins mins', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
+                    // Driver details
+                    if (driver['name'] != null || trip.driverName != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.grey.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              backgroundColor: Palette.primary.withOpacity(0.1),
+                              child: const Icon(Icons.person, color: Palette.primary),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    driver['name']?.toString() ?? trip.driverName ?? 'Driver',
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                  ),
+                                  Text(
+                                    'Vehicle: ${driver['vehicle_number']?.toString() ?? trip.vehicleNumber ?? 'Verified Vehicle'}',
+                                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
+                    // Route details
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.radio_button_checked, size: 16, color: Color(0xFF22C55E)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  trip.pickupText,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.only(left: 7),
+                            child: SizedBox(
+                              height: 18,
+                              child: VerticalDivider(thickness: 1.5, color: Color(0xFFCBD5E1)),
+                            ),
+                          ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.location_on, size: 16, color: Color(0xFFEF4444)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  trip.dropText,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Receipt downloaded successfully')),
+                          );
+                        },
+                        icon: const Icon(Icons.download, color: Colors.white),
+                        label: const Text('Download Official Invoice', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Palette.primary,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            ),
-          ],
+            );
+          },
         ),
       ),
+    );
+  }
+
+  static Widget _buildReceiptRow(String label, String value, {bool isBold = false, bool isDiscount = false}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: isBold ? 14 : 13,
+            fontWeight: isBold ? FontWeight.w700 : FontWeight.w400,
+            color: isBold ? const Color(0xFF0F172A) : const Color(0xFF64748B),
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: isBold ? 15 : 13,
+            fontWeight: isBold ? FontWeight.w700 : FontWeight.w500,
+            color: isDiscount
+                ? const Color(0xFF16A34A)
+                : (isBold ? Palette.primary : const Color(0xFF0F172A)),
+          ),
+        ),
+      ],
     );
   }
 
@@ -263,28 +521,26 @@ class _UserRideHistoryScreenState extends State<UserRideHistoryScreen> {
             final allRides = state is PreviousRidesGot ? state.previousRides : <Ride>[];
             final isLoading = state is PreviousRidesLoading;
 
-            final completedRides = allRides.where((r) =>
-                !r.cancelled &&
-                (r.endTime != null ||
-                    r.status == 'completed' ||
-                    (r.status != 'requested' &&
-                        r.status != 'accepted' &&
-                        r.status != 'reaching_pickup' &&
-                        r.status != 'arrived' &&
-                        r.status != 'in_progress'))).toList();
+            final completedRides = allRides.where((r) {
+              final s = r.status.toLowerCase();
+              if (r.cancelled || s == 'cancelled' || s == 'no_driver_available' || s == 'failed') {
+                return false;
+              }
+              return s == 'completed' || r.endTime != null;
+            }).toList();
 
-            final upcomingRides = allRides.where((r) =>
-                !r.cancelled &&
-                (r.status == 'requested' ||
-                    r.status == 'accepted' ||
-                    r.status == 'reaching_pickup' ||
-                    r.status == 'arrived' ||
-                    r.status == 'in_progress')).toList();
+            final upcomingRides = allRides.where((r) {
+              final s = r.status.toLowerCase();
+              if (r.cancelled || s == 'cancelled' || s == 'no_driver_available' || s == 'failed' || s == 'completed') {
+                return false;
+              }
+              return ['requested', 'accepted', 'reaching_pickup', 'arrived', 'in_progress'].contains(s);
+            }).toList();
 
-            final cancelledRides =
-                allRides.where((r) => r.cancelled == true || r.status == 'cancelled').toList();
-
-            final double totalCo2 = completedRides.fold(0.0, (sum, r) => sum + r.co2Saved);
+            final cancelledRides = allRides.where((r) {
+              final s = r.status.toLowerCase();
+              return r.cancelled == true || ['cancelled', 'no_driver_available', 'failed'].contains(s);
+            }).toList();
 
             return Column(
               children: [
@@ -318,11 +574,6 @@ class _UserRideHistoryScreenState extends State<UserRideHistoryScreen> {
                             ),
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                             children: [
-                              // Green Commute Impact Card
-                              _buildGreenCommuteCard(totalCo2),
-
-                              const SizedBox(height: 14),
-
                               if (_selectedTab == 'Completed') ...[
                                 if (completedRides.isEmpty)
                                   _buildEmptyState(
@@ -1583,7 +1834,9 @@ class _UserRideHistoryScreenState extends State<UserRideHistoryScreen> {
           _buildNavItem(Icons.map_outlined, 'Home', false, onTap: () {
             Navigator.pop(context);
           }),
-          _buildNavItem(Icons.history_rounded, 'My Rides', true, hasDot: true),
+          _buildNavItem(Icons.history_rounded, 'My Rides', true, hasDot: true, onTap: () {
+            context.read<PreviousRidesCubit>().getListOfPreviousRidesAndEmit();
+          }),
           _buildNavItem(Icons.notifications_none_rounded, 'Notifications', false,
               onTap: () {
             ScaffoldMessenger.of(context).showSnackBar(

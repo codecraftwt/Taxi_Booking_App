@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../../../core/services/map_service.dart';
 import '../../core/admin_theme.dart';
 import '../../core/admin_api_service.dart';
 
@@ -155,14 +156,17 @@ class _AdminLiveTrackingScreenState extends State<AdminLiveTrackingScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Live Fleet Tracking', style: AdminTheme.headingLarge),
-                  const SizedBox(height: 4),
-                  Text('Real-time GPS positions and status for all online drivers', style: AdminTheme.bodySecondary),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Live Fleet Tracking', style: AdminTheme.headingLarge),
+                    const SizedBox(height: 4),
+                    Text('Real-time GPS positions and status for all online drivers', style: AdminTheme.bodySecondary),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               Row(
                 children: [
                   Container(
@@ -231,47 +235,50 @@ class _AdminLiveTrackingScreenState extends State<AdminLiveTrackingScreen> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: AdminTheme.borderSubtle),
             ),
-            child: Row(
-              children: [
-                const Icon(Icons.filter_list_rounded, color: AdminTheme.textSecondary, size: 20),
-                const SizedBox(width: 10),
-                const Text('Vehicle Type:', style: TextStyle(fontWeight: FontWeight.w600, color: AdminTheme.textPrimary)),
-                const SizedBox(width: 8),
-                DropdownButton<String>(
-                  value: _selectedCategory,
-                  underline: const SizedBox(),
-                  items: ['All', 'Bike', 'Auto', 'Car', 'Prime Sedan']
-                      .map((cat) => DropdownMenuItem(value: cat, child: Text(cat)))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _selectedCategory = val);
-                      _fetchLiveDrivers();
-                    }
-                  },
-                ),
-                const SizedBox(width: 24),
-                const Text('Trip Status:', style: TextStyle(fontWeight: FontWeight.w600, color: AdminTheme.textPrimary)),
-                const SizedBox(width: 8),
-                DropdownButton<String>(
-                  value: _selectedStatus,
-                  underline: const SizedBox(),
-                  items: ['All', 'online', 'on_trip']
-                      .map((st) => DropdownMenuItem(value: st, child: Text(st == 'All' ? 'All Drivers' : st == 'online' ? 'Available Only' : 'On Trip Only')))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _selectedStatus = val);
-                      _fetchLiveDrivers();
-                    }
-                  },
-                ),
-                const Spacer(),
-                const Text(
-                  'Auto-refreshing every 10s',
-                  style: TextStyle(color: AdminTheme.textSecondary, fontSize: 12, fontStyle: FontStyle.italic),
-                ),
-              ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  const Icon(Icons.filter_list_rounded, color: AdminTheme.textSecondary, size: 20),
+                  const SizedBox(width: 10),
+                  const Text('Vehicle Type:', style: TextStyle(fontWeight: FontWeight.w600, color: AdminTheme.textPrimary)),
+                  const SizedBox(width: 8),
+                  DropdownButton<String>(
+                    value: _selectedCategory,
+                    underline: const SizedBox(),
+                    items: ['All', 'Bike', 'Auto', 'Car', 'Prime Sedan']
+                        .map((cat) => DropdownMenuItem(value: cat, child: Text(cat)))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _selectedCategory = val);
+                        _fetchLiveDrivers();
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 24),
+                  const Text('Trip Status:', style: TextStyle(fontWeight: FontWeight.w600, color: AdminTheme.textPrimary)),
+                  const SizedBox(width: 8),
+                  DropdownButton<String>(
+                    value: _selectedStatus,
+                    underline: const SizedBox(),
+                    items: ['All', 'online', 'on_trip']
+                        .map((st) => DropdownMenuItem(value: st, child: Text(st == 'All' ? 'All Drivers' : st == 'online' ? 'Available Only' : 'On Trip Only')))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _selectedStatus = val);
+                        _fetchLiveDrivers();
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 24),
+                  const Text(
+                    'Auto-refreshing every 10s',
+                    style: TextStyle(color: AdminTheme.textSecondary, fontSize: 12, fontStyle: FontStyle.italic),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 20),
@@ -293,10 +300,7 @@ class _AdminLiveTrackingScreenState extends State<AdminLiveTrackingScreen> {
                       initialZoom: 13.0,
                     ),
                     children: [
-                      TileLayer(
-                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.saffar.superadmin',
-                      ),
+                      MapService.instance.buildTileLayer(),
                       MarkerLayer(markers: markers),
                     ],
                   ),

@@ -8,7 +8,7 @@ class MapConfig {
   MapConfig._();
 
   /// Map Tile URL template.
-  /// Defaults to OpenStreetMap standard tiles.
+  /// Defaults to OpenStreetMap standard tiles with subdomain balancing.
   /// Can be configured via .env [MAP_TILE_URL] (e.g. MapTiler, Stadia Maps, or self-hosted tile server).
   static String get tileUrlTemplate {
     if (dotenv.isInitialized) {
@@ -20,6 +20,14 @@ class MapConfig {
     }
     return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   }
+
+  /// High-reliability fallback tile URL (OpenStreetMap Germany / FOSSGIS: free, open, fast, no API key required)
+  static String get fallbackTileUrlTemplate {
+    return 'https://tile.openstreetmap.de/{z}/{x}/{y}.png';
+  }
+
+  /// Tile CDN subdomains (empty for modern OSM HTTP/2 servers to avoid deprecation warnings)
+  static const List<String> tileSubdomains = [];
 
   /// Package name identifier sent in User-Agent header (required by OSM/MapTiler policies)
   static const String userAgentPackageName = 'com.saffar.app';

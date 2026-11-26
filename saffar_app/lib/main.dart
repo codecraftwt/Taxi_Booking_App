@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:saffar_app/core/constants/nums.dart';
+import 'package:saffar_app/core/constants/strings.dart';
 import 'package:saffar_app/core/cubits/previous_rides_cubit.dart';
 import 'package:saffar_app/features/driver/presenter/cubits/driver_cubit.dart';
 import 'package:saffar_app/features/driver/presenter/cubits/driver_dashboard_cubit.dart';
@@ -27,6 +28,9 @@ void main() async {
 
   // Loading .env file
   await dotenv.load(fileName: '.env');
+
+  // Auto-resolve network endpoint for Android emulator vs real device
+  await Strings.initializeNetworkConfig();
 
   // Initializing hive with a temp sub directory.
   await Hive.initFlutter();

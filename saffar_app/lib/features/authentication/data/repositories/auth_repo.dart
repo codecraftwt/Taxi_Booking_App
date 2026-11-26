@@ -40,14 +40,27 @@ class AuthRepo {
       }
 
       throw CustomException(
-        code: data['error']['code'],
-        message: data['error']['message'],
+        code: data['error']?['code']?.toString(),
+        message: data['error']?['message']?.toString() ?? 'Failed to Sign Up',
       );
     } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? (e.response?.data['error']?['message']?.toString())
+          : null;
+      final code = e.response?.data is Map
+          ? (e.response?.data['error']?['code']?.toString())
+          : 'NETWORK_ERROR';
       throw CustomException(
-        code: e.response?.data['error']['code'],
-        message: e.response?.data['error']['message'],
+        code: code,
+        message: msg ??
+            (e.type == DioExceptionType.connectionTimeout ||
+                    e.type == DioExceptionType.connectionError
+                ? 'Unable to connect to Saffar server. Please ensure the backend is running and phone has connectivity to ${Strings.baseApiUrl}.'
+                : (e.message ?? 'Sign up failed')),
       );
+    } catch (e) {
+      if (e is CustomException) rethrow;
+      throw CustomException(message: e.toString());
     }
   }
 
@@ -72,14 +85,27 @@ class AuthRepo {
       }
 
       throw CustomException(
-        code: data['error']['code'],
-        message: data['error']['message'],
+        code: data['error']?['code']?.toString(),
+        message: data['error']?['message']?.toString() ?? 'Failed to Sign In',
       );
     } on DioException catch (e) {
+      final msg = e.response?.data is Map
+          ? (e.response?.data['error']?['message']?.toString())
+          : null;
+      final code = e.response?.data is Map
+          ? (e.response?.data['error']?['code']?.toString())
+          : 'NETWORK_ERROR';
       throw CustomException(
-        code: e.response?.data['error']['code'],
-        message: e.response?.data['error']['message'],
+        code: code,
+        message: msg ??
+            (e.type == DioExceptionType.connectionTimeout ||
+                    e.type == DioExceptionType.connectionError
+                ? 'Unable to connect to Saffar server. Please ensure the backend is running and phone has connectivity to ${Strings.baseApiUrl}.'
+                : (e.message ?? 'Sign in failed')),
       );
+    } catch (e) {
+      if (e is CustomException) rethrow;
+      throw CustomException(message: e.toString());
     }
   }
 

@@ -9,54 +9,78 @@ class DriverSocketService {
 
   IO.Socket? _socket;
   String? _currentDriverId;
+  bool _isConnecting = false;
 
   final ValueNotifier<RideRequest?> incomingRequestNotifier = ValueNotifier<RideRequest?>(null);
   final ValueNotifier<bool> isConnectedNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<String?> alertNotificationNotifier = ValueNotifier<String?>(null);
   final ValueNotifier<Map<String, dynamic>?> driverStatusNotifier = ValueNotifier<Map<String, dynamic>?>(null);
   final ValueNotifier<Map<String, dynamic>?> fareUpdatedNotifier = ValueNotifier<Map<String, dynamic>?>(null);
+  final ValueNotifier<Map<String, dynamic>?> activeRideCancelledNotifier = ValueNotifier<Map<String, dynamic>?>(null);
 
   bool get isConnected => _socket?.connected ?? false;
   RideRequest? get currentIncomingRequest => incomingRequestNotifier.value;
 
+  void _cleanupSocket() {
+    try {
+      _socket?.disconnect();
+      _socket?.dispose();
+      _socket = null;
+    } catch (_) {}
+  }
+
   /// Connect to Socket.IO and listen for driver ride dispatches
-  void connect(String driverId) {
-    if (_socket != null && _currentDriverId == driverId && _socket!.connected) {
+  void connect(String driverId, [String? token]) {
+    if (_socket != null && _currentDriverId == driverId && (_socket!.connected || _isConnecting)) {
       return;
     }
 
+    _isConnecting = true;
     _currentDriverId = driverId;
-    disconnect();
+    _cleanupSocket();
 
     try {
       final socketUrl = Strings.socketUrl;
       debugPrint('[Socket] Connecting driver $driverId to $socketUrl');
 
+      final optionsBuilder = IO.OptionBuilder()
+          .setTransports(['websocket'])
+          .enableAutoConnect()
+          .enableReconnection()
+          .setReconnectionAttempts(10)
+          .setReconnectionDelay(2000);
+
+      if (token != null && token.isNotEmpty) {
+        optionsBuilder.setAuth({'token': token});
+      }
+
       _socket = IO.io(
         socketUrl,
-        IO.OptionBuilder()
-            .setTransports(['websocket', 'polling'])
-            .enableAutoConnect()
-            .enableReconnection()
-            .setReconnectionAttempts(10)
-            .setReconnectionDelay(2000)
-            .build(),
+        optionsBuilder.build(),
       );
+      _socket?.connect();
 
       _socket?.onConnect((_) {
-        debugPrint('[Socket] Driver connected to Socket.IO server');
+        _isConnecting = false;
+        debugPrint('[Socket] Driver connected to Socket.IO server: $driverId');
         isConnectedNotifier.value = true;
         _socket?.emit('join_driver', {'driver_id': driverId});
       });
 
       _socket?.onDisconnect((_) {
+        _isConnecting = false;
         debugPrint('[Socket] Driver disconnected from Socket.IO server');
         isConnectedNotifier.value = false;
       });
 
       _socket?.onConnectError((err) {
+        _isConnecting = false;
         debugPrint('[Socket] Connection error: $err');
         isConnectedNotifier.value = false;
+      });
+
+      _socket?.onError((err) {
+        debugPrint('[Socket] Error: $err');
       });
 
       // Handle incoming ride booking request
@@ -73,6 +97,7 @@ class DriverSocketService {
       }
       _socket?.on('new_ride_request', handleIncomingOffer);
       _socket?.on('ride.offer_received', handleIncomingOffer);
+      _socket?.on('ride:new_request', handleIncomingOffer);
 
       // Handle offer expired / timed out
       void handleOfferExpired(dynamic data) {
@@ -85,6 +110,7 @@ class DriverSocketService {
       }
       _socket?.on('ride_offer_expired', handleOfferExpired);
       _socket?.on('ride.offer_expired', handleOfferExpired);
+      _socket?.on('ride:offer_expired', handleOfferExpired);
 
       // Handle offer cancelled by customer
       void handleOfferCancelled(dynamic data) {
@@ -97,26 +123,34 @@ class DriverSocketService {
       }
       _socket?.on('ride_offer_cancelled', handleOfferCancelled);
       _socket?.on('ride.offer_cancelled', handleOfferCancelled);
+      _socket?.on('ride:request_cancelled', handleOfferCancelled);
 
       // Handle when ride was accepted by another driver or expired
-      _socket?.on('ride_taken', (data) {
+      void handleRideTaken(dynamic data) {
         debugPrint('[Socket] Received ride_taken: $data');
         final current = incomingRequestNotifier.value;
         if (current != null && data is Map && data['ride_id']?.toString() == current.rideId) {
           incomingRequestNotifier.value = null;
           alertNotificationNotifier.value = 'Ride was accepted by another driver';
         }
-      });
+      }
+      _socket?.on('ride_taken', handleRideTaken);
+      _socket?.on('ride:accepted_elsewhere', handleRideTaken);
 
       // Handle when user cancelled the ride booking
-      _socket?.on('ride_cancelled', (data) {
+      void handleRideCancelled(dynamic data) {
         debugPrint('[Socket] Received ride_cancelled: $data');
+        if (data is Map) {
+          activeRideCancelledNotifier.value = Map<String, dynamic>.from(data);
+          alertNotificationNotifier.value = data['reason']?.toString() ?? 'Rider cancelled the request';
+        }
         final current = incomingRequestNotifier.value;
         if (current != null && data is Map && data['ride_id']?.toString() == current.rideId) {
           incomingRequestNotifier.value = null;
-          alertNotificationNotifier.value = 'Rider cancelled the request';
         }
-      });
+      }
+      _socket?.on('ride_cancelled', handleRideCancelled);
+      _socket?.on('ride:cancelled', handleRideCancelled);
 
       // Handle real-time Super Admin approval / status updates
       _socket?.on('driver_status_updated', (data) {
@@ -216,11 +250,9 @@ class DriverSocketService {
   }
 
   void disconnect() {
-    try {
-      _socket?.disconnect();
-      _socket?.dispose();
-    } catch (_) {}
-    _socket = null;
+    _isConnecting = false;
+    _currentDriverId = null;
+    _cleanupSocket();
     isConnectedNotifier.value = false;
   }
 }

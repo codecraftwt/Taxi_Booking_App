@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:saffar_app/core/constants/strings.dart';
 import 'package:saffar_app/core/errors/custom_exception.dart';
 import 'package:saffar_app/core/models/ride.dart';
@@ -90,6 +91,10 @@ class RideRepo {
     required double price,
     String? sourceAddress,
     String? destinationAddress,
+    double? sourceLat,
+    double? sourceLon,
+    double? destLat,
+    double? destLon,
     String? paymentMethod,
     double? discountPrice,
   }) async {
@@ -98,17 +103,23 @@ class RideRepo {
       if (uid == null || uid.isEmpty) {
         throw CustomException(message: 'User authentication required. Please log in.');
       }
+      final payload = <String, dynamic>{
+        'user_id': uid,
+        'vehicle_type': vehicleType,
+        'price': price,
+        'discount_price': discountPrice ?? 30.0,
+        'source_address': sourceAddress ?? 'Current Location',
+        'destination_address': destinationAddress ?? 'Destination Location',
+        'payment_method': paymentMethod ?? 'Paid via Saffar Wallet',
+      };
+      if (sourceLat != null) payload['source_lat'] = sourceLat;
+      if (sourceLon != null) payload['source_lon'] = sourceLon;
+      if (destLat != null) payload['dest_lat'] = destLat;
+      if (destLon != null) payload['dest_lon'] = destLon;
+
       final Response response = await _dio.post(
         '${Strings.baseApiUrl}/ride/add_ride',
-        data: {
-          'user_id': uid,
-          'vehicle_type': vehicleType,
-          'price': price,
-          'discount_price': discountPrice ?? 30.0,
-          'source_address': sourceAddress ?? 'Current Location',
-          'destination_address': destinationAddress ?? 'Destination Location',
-          'payment_method': paymentMethod ?? 'Paid via Saffar Wallet',
-        },
+        data: payload,
         options: Options(headers: _authHeaders()),
       );
 
@@ -221,11 +232,19 @@ class RideRepo {
         );
       }
 
-      final dynamic ridesList = response.data['previous_rides'];
+      final dynamic ridesList = response.data['previous_rides'] ?? response.data['rides'];
       if (ridesList is List) {
-        final List<Map<String, dynamic>> maps =
-            ridesList.map((e) => e as Map<String, dynamic>).toList();
-        return maps.map((map) => Ride.fromMap(map)).toList();
+        final List<Ride> rides = [];
+        for (final item in ridesList) {
+          if (item is Map) {
+            try {
+              rides.add(Ride.fromMap(item));
+            } catch (err, stack) {
+              debugPrint('Error parsing ride item: $err\n$stack');
+            }
+          }
+        }
+        return rides;
       }
       return [];
     } on DioException catch (e) {
@@ -485,6 +504,134 @@ class RideRepo {
       return null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Fetches authoritative trip receipt from PostgreSQL for completed ride
+  Future<Map<String, dynamic>> getTripReceipt(String rideId) async {
+    try {
+      final Response response = await _dio.get(
+        '${Strings.baseApiUrl}/rides/$rideId/receipt',
+        options: Options(headers: _authHeaders()),
+      );
+      if (response.statusCode == 200 && response.data != null) {
+        final data = response.data as Map<String, dynamic>;
+        return data['receipt'] is Map ? Map<String, dynamic>.from(data['receipt'] as Map) : data;
+      }
+      throw CustomException(message: 'Failed to retrieve trip receipt');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to load trip receipt',
+      );
+    }
+  }
+
+  /// Resends or regenerates ride OTP for customer
+  Future<Map<String, dynamic>> resendRideOtp(String rideId) async {
+    try {
+      final Response response = await _dio.post(
+        '${Strings.baseApiUrl}/rides/$rideId/resend-otp',
+        options: Options(headers: _authHeaders()),
+      );
+      if (response.statusCode == 200 && response.data != null) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      throw CustomException(message: 'Failed to regenerate ride OTP');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ?? 'Failed to regenerate ride OTP',
+      );
+    }
+  }
+
+  /// Creates a Razorpay order for paying ride fare
+  Future<Map<String, dynamic>> createRidePaymentOrder({
+    required String rideId,
+    double? amount,
+    String method = 'UPI',
+  }) async {
+    try {
+      final Response response = await _dio.post(
+        '${Strings.baseApiUrl}/payment/create-order',
+        data: {
+          'ride_id': rideId,
+          if (amount != null && amount > 0) 'amount': amount,
+          'method': method,
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      if (response.statusCode == 200 && response.data != null) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      throw CustomException(message: 'Failed to create ride payment order');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ??
+            'Unable to create payment order. Please try again.',
+      );
+    }
+  }
+
+  /// Verifies a Razorpay payment signature for a ride
+  Future<Map<String, dynamic>> verifyRidePayment({
+    required String rideId,
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    String method = 'UPI',
+  }) async {
+    try {
+      final Response response = await _dio.post(
+        '${Strings.baseApiUrl}/payment/verify-payment',
+        data: {
+          'ride_id': rideId,
+          'order_id': orderId,
+          'payment_id': paymentId,
+          'signature': signature,
+          'method': method,
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      if (response.statusCode == 200 && response.data != null) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      throw CustomException(message: 'Failed to verify payment');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ??
+            'Payment verification failed.',
+      );
+    }
+  }
+
+  /// Pays ride fare directly via Saffar In-App Wallet
+  Future<Map<String, dynamic>> payWithInAppWallet({
+    required String rideId,
+    double? amount,
+  }) async {
+    try {
+      final Response response = await _dio.post(
+        '${Strings.baseApiUrl}/payment/wallet',
+        data: {
+          'ride_id': rideId,
+          if (amount != null && amount > 0) 'amount': amount,
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      if (response.statusCode == 200 && response.data != null) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      throw CustomException(message: 'Wallet payment failed');
+    } on DioException catch (e) {
+      throw CustomException(
+        code: e.response?.data?['error']?['code']?.toString(),
+        message: e.response?.data?['error']?['message']?.toString() ??
+            'Wallet payment failed.',
+      );
     }
   }
 }

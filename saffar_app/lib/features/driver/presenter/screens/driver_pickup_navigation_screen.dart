@@ -13,6 +13,7 @@ import 'package:saffar_app/features/driver/presenter/screens/ride_otp_verificati
 import 'package:saffar_app/features/driver/presenter/screens/driver_active_trip_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_cancel_ride_screen.dart';
 import 'package:saffar_app/features/driver/services/driver_location_service.dart';
+import 'package:saffar_app/features/driver/services/driver_socket_service.dart';
 
 class DriverPickupNavigationScreen extends StatefulWidget {
   const DriverPickupNavigationScreen({
@@ -34,10 +35,58 @@ class _DriverPickupNavigationScreenState extends State<DriverPickupNavigationScr
   @override
   void initState() {
     super.initState();
+    DriverLocationService.instance.setActiveTripMode(true, widget.rideId);
     DriverLocationService.instance.getCurrentLocation();
+    DriverSocketService.instance.activeRideCancelledNotifier.addListener(_onRideCancelledByRider);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadRideData();
     });
+  }
+
+  @override
+  void dispose() {
+    DriverSocketService.instance.activeRideCancelledNotifier.removeListener(_onRideCancelledByRider);
+    DriverLocationService.instance.setActiveTripMode(false);
+    super.dispose();
+  }
+
+  void _onRideCancelledByRider() {
+    final data = DriverSocketService.instance.activeRideCancelledNotifier.value;
+    if (data != null && mounted) {
+      final cancelledRideId = data['ride_id']?.toString();
+      if (cancelledRideId != null && cancelledRideId == widget.rideId) {
+        DriverSocketService.instance.activeRideCancelledNotifier.value = null;
+        DriverLocationService.instance.setActiveTripMode(false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(data['reason']?.toString() ?? 'Rider cancelled the ride.'),
+            backgroundColor: Palette.error,
+          ),
+        );
+        Navigator.of(context).pop();
+      }
+    }
+  }
+
+  void _openOtpVerificationScreen() {
+    final ride = context.read<DriverPickupCubit>().state.rideData;
+    final passenger = ride?['passenger'] as Map<String, dynamic>?;
+    final pickup = ride?['pickup'] as Map<String, dynamic>?;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BlocProvider.value(
+          value: context.read<DriverPickupCubit>(),
+          child: RideOtpVerificationScreen(
+            rideId: widget.rideId,
+            passengerName: passenger?['name']?.toString() ?? 'Passenger',
+            pickupAddress: pickup?['address']?.toString() ?? 'Pickup Spot',
+            fare: '₹${ride?['price'] ?? 135.0}',
+          ),
+        ),
+      ),
+    );
   }
 
   void _loadRideData() {
@@ -48,15 +97,11 @@ class _DriverPickupNavigationScreenState extends State<DriverPickupNavigationScr
   }
 
   void _fitBounds(LatLng driverPos, LatLng pickupPos) {
-    try {
-      final bounds = LatLngBounds.fromPoints([driverPos, pickupPos]);
-      _mapController.fitCamera(
-        CameraFit.bounds(
-          bounds: bounds,
-          padding: const EdgeInsets.only(top: 80, bottom: 320, left: 60, right: 60),
-        ),
-      );
-    } catch (_) {}
+    MapService.instance.fitCameraToBounds(
+      _mapController,
+      [driverPos, pickupPos],
+      padding: const EdgeInsets.only(top: 80, bottom: 320, left: 60, right: 60),
+    );
   }
 
   @override
@@ -775,22 +820,7 @@ class _DriverPickupNavigationScreenState extends State<DriverPickupNavigationScr
                           width: double.infinity,
                           height: 52,
                           child: ElevatedButton.icon(
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => BlocProvider.value(
-                                    value: context.read<DriverPickupCubit>(),
-                                    child: RideOtpVerificationScreen(
-                                      rideId: widget.rideId,
-                                      passengerName: passenger?['name']?.toString() ?? 'Passenger',
-                                      pickupAddress: pickup?['address']?.toString() ?? 'Pickup Spot',
-                                      fare: '₹${ride?['price'] ?? 135.0}',
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
+                            onPressed: _openOtpVerificationScreen,
                             icon: const Icon(Icons.pin_rounded, color: Colors.white),
                             label: const Text(
                               'Enter Passenger OTP to Start Trip',
@@ -834,8 +864,11 @@ class _DriverPickupNavigationScreenState extends State<DriverPickupNavigationScr
                               child: ElevatedButton(
                                 onPressed: state.isActionLoading
                                     ? null
-                                    : () {
-                                        context.read<DriverPickupCubit>().arriveAtPickup(token);
+                                    : () async {
+                                        final arrived = await context.read<DriverPickupCubit>().arriveAtPickup(token);
+                                        if (arrived && mounted) {
+                                          _openOtpVerificationScreen();
+                                        }
                                       },
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: const Color(0xFF219653),

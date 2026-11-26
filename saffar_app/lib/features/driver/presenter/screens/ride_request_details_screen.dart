@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:saffar_app/core/config/map_config.dart';
+import 'package:saffar_app/core/services/map_service.dart';
 import 'package:saffar_app/core/models/ride_request.dart';
 import 'package:saffar_app/core/palette.dart';
 import 'package:saffar_app/features/driver/presenter/cubits/driver_cubit.dart';
@@ -46,6 +47,15 @@ class _RideRequestDetailsScreenState extends State<RideRequestDetailsScreen> {
           _remainingSeconds = 0;
           _isExpired = true;
         });
+        final token = context.read<DriverCubit>().state.token;
+        if (token != null) {
+          context.read<RideRequestCubit>().rejectRide(token, widget.request.rideId);
+        }
+        Future.delayed(const Duration(milliseconds: 1500), () {
+          if (mounted) {
+            Navigator.of(context).pop();
+          }
+        });
       } else {
         setState(() => _remainingSeconds--);
       }
@@ -67,6 +77,14 @@ class _RideRequestDetailsScreenState extends State<RideRequestDetailsScreen> {
   }
 
   Future<void> _onAccept() async {
+    if (_isExpired || _remainingSeconds <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This ride request has expired.'), backgroundColor: Palette.error),
+      );
+      Navigator.of(context).pop();
+      return;
+    }
+
     _countdownTimer?.cancel();
     final token = context.read<DriverCubit>().state.token;
     if (token == null) return;
@@ -75,7 +93,6 @@ class _RideRequestDetailsScreenState extends State<RideRequestDetailsScreen> {
     if (!mounted) return;
 
     if (acceptedRide != null) {
-      Navigator.of(context).pop(); // pop details screen
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('🎉 Ride accepted! Navigating to pickup...'),
@@ -83,13 +100,15 @@ class _RideRequestDetailsScreenState extends State<RideRequestDetailsScreen> {
         ),
       );
 
-      Navigator.pushNamed(
+      Navigator.pushReplacementNamed(
         context,
         DriverPickupNavigationScreen.routeName,
         arguments: {
           'ride_id': widget.request.rideId,
         },
       );
+    } else {
+      Navigator.of(context).pop();
     }
   }
 
@@ -166,10 +185,7 @@ class _RideRequestDetailsScreenState extends State<RideRequestDetailsScreen> {
                       initialZoom: 13.5,
                     ),
                     children: [
-                      TileLayer(
-                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.example.saffar_app',
-                      ),
+                      MapService.instance.buildTileLayer(),
                       MarkerLayer(
                         markers: [
                           Marker(

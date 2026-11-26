@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:saffar_app/core/palette.dart';
 import 'package:saffar_app/features/driver/presenter/cubits/driver_cubit.dart';
+import 'package:saffar_app/features/driver/presenter/cubits/driver_dashboard_cubit.dart';
+import 'package:saffar_app/features/driver/presenter/cubits/driver_earnings_cubit.dart';
+import 'package:saffar_app/features/driver/presenter/cubits/driver_rides_cubit.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_dashboard_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_earnings_screen.dart';
 import 'package:saffar_app/features/driver/presenter/screens/driver_trips_screen.dart';
@@ -21,14 +24,29 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
 
   late final List<Widget> _screens;
 
+  void _onTabTapped(int index) {
+    setState(() => _currentIndex = index);
+    final token = context.read<DriverCubit>().state.token;
+    if (token != null) {
+      if (index == 0) {
+        context.read<DriverDashboardCubit>().fetchDashboard(token);
+        context.read<DriverCubit>().refreshProfile();
+      } else if (index == 1) {
+        context.read<DriverEarningsCubit>().fetchEarningsSummary(token);
+      } else if (index == 2) {
+        context.read<DriverRidesCubit>().fetchRides(token);
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _screens = const [
-      DriverDashboardScreen(),
-      DriverEarningsScreen(),
-      DriverTripsScreen(),
-      DriverProfileScreen(),
+    _screens = [
+      DriverDashboardScreen(onNavigateTab: _onTabTapped),
+      const DriverEarningsScreen(),
+      const DriverTripsScreen(),
+      const DriverProfileScreen(),
     ];
   }
 
@@ -77,25 +95,25 @@ class _DriverShellScreenState extends State<DriverShellScreen> {
                       icon: Icons.home_rounded,
                       label: 'Home',
                       isSelected: _currentIndex == 0,
-                      onTap: () => setState(() => _currentIndex = 0),
+                      onTap: () => _onTabTapped(0),
                     ),
                     _NavItem(
                       icon: Icons.account_balance_wallet_rounded,
                       label: 'Earnings',
                       isSelected: _currentIndex == 1,
-                      onTap: () => setState(() => _currentIndex = 1),
+                      onTap: () => _onTabTapped(1),
                     ),
                     _NavItem(
                       icon: Icons.history_rounded,
                       label: 'Trips',
                       isSelected: _currentIndex == 2,
-                      onTap: () => setState(() => _currentIndex = 2),
+                      onTap: () => _onTabTapped(2),
                     ),
                     _NavItem(
                       icon: Icons.person_rounded,
                       label: 'Profile',
                       isSelected: _currentIndex == 3,
-                      onTap: () => setState(() => _currentIndex = 3),
+                      onTap: () => _onTabTapped(3),
                     ),
                   ],
                 ),

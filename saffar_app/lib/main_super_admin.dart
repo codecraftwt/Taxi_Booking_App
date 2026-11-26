@@ -9,12 +9,13 @@ import 'super_admin/screens/shell/admin_shell_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Load environment on native platforms (web blocks HTTP dotfiles)
-  if (!kIsWeb) {
-    try {
-      await dotenv.load(fileName: ".env");
-    } catch (e) {
-      debugPrint("Super Admin: Could not load .env directly: $e");
+  // Load environment variables if present, or initialize gracefully (e.g. for Web)
+  try {
+    await dotenv.load(fileName: ".env");
+  } catch (e) {
+    debugPrint("Super Admin: Could not load .env directly ($e). Initializing fallback.");
+    if (!dotenv.isInitialized) {
+      dotenv.testLoad(fileInput: '');
     }
   }
 

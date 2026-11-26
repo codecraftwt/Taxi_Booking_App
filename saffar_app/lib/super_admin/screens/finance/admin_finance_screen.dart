@@ -43,7 +43,7 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
   @override
   Widget build(BuildContext context) {
     final grossVolume = _overview['grossRevenue'] ?? _overview['totalVolume'] ?? 0;
-    final commissionRevenue = _overview['commissionRevenue'] ?? _overview['netPlatformCommission'] ?? 0;
+    final subscriptionRevenue = _overview['subscriptionRevenue'] ?? _overview['commissionRevenue'] ?? 0;
     final driverPayouts = _overview['driverPayouts'] ?? _overview['totalDriverPayouts'] ?? 0;
     final pendingSettlements = _overview['pendingSettlementsCount'] ?? 0;
 
@@ -55,14 +55,17 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Finance & Settlements Ledger', style: AdminTheme.headingLarge),
-                  const SizedBox(height: 4),
-                  const Text('Platform gross volume, 20% platform commission, and driver settlement ledger', style: AdminTheme.bodySecondary),
-                ],
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Finance & Revenue Ledger', style: AdminTheme.headingLarge),
+                    SizedBox(height: 4),
+                    Text('Platform booking volume, driver subscription revenue, and driver earnings ledger (100% Fare to Driver)', style: AdminTheme.bodySecondary),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               ElevatedButton.icon(
                 onPressed: _fetchFinanceData,
                 style: ElevatedButton.styleFrom(
@@ -79,17 +82,60 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
             ],
           ),
           const SizedBox(height: 24),
-          // Finance KPI cards
-          Row(
-            children: [
-              Expanded(child: _buildFinanceCard('Gross Booking Volume', '₹$grossVolume', Icons.account_balance_wallet_rounded, AdminTheme.secondaryBlue)),
-              const SizedBox(width: 18),
-              Expanded(child: _buildFinanceCard('Saffar Commission (Take-Rate)', '₹$commissionRevenue', Icons.monetization_on_rounded, AdminTheme.primaryOrange)),
-              const SizedBox(width: 18),
-              Expanded(child: _buildFinanceCard('Total Driver Payouts', '₹$driverPayouts', Icons.payments_rounded, AdminTheme.successGreen)),
-              const SizedBox(width: 18),
-              Expanded(child: _buildFinanceCard('Pending Settlements', '$pendingSettlements Drivers', Icons.pending_actions_rounded, AdminTheme.accentAmber)),
-            ],
+          // Finance KPI cards (Responsive layout)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final c1 = _buildFinanceCard('Gross Booking Volume', '₹$grossVolume', Icons.account_balance_wallet_rounded, AdminTheme.secondaryBlue);
+              final c2 = _buildFinanceCard('Driver Subscription Revenue', '₹$subscriptionRevenue', Icons.card_membership_rounded, AdminTheme.primaryOrange);
+              final c3 = _buildFinanceCard('Total Driver Payouts', '₹$driverPayouts', Icons.payments_rounded, AdminTheme.successGreen);
+              final c4 = _buildFinanceCard('Active / Pending Drivers', '$pendingSettlements Drivers', Icons.pending_actions_rounded, AdminTheme.accentAmber);
+
+              if (constraints.maxWidth > 1050) {
+                return Row(
+                  children: [
+                    Expanded(child: c1),
+                    const SizedBox(width: 16),
+                    Expanded(child: c2),
+                    const SizedBox(width: 16),
+                    Expanded(child: c3),
+                    const SizedBox(width: 16),
+                    Expanded(child: c4),
+                  ],
+                );
+              } else if (constraints.maxWidth > 650) {
+                return Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: c1),
+                        const SizedBox(width: 16),
+                        Expanded(child: c2),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(child: c3),
+                        const SizedBox(width: 16),
+                        Expanded(child: c4),
+                      ],
+                    ),
+                  ],
+                );
+              } else {
+                return Column(
+                  children: [
+                    c1,
+                    const SizedBox(height: 12),
+                    c2,
+                    const SizedBox(height: 12),
+                    c3,
+                    const SizedBox(height: 12),
+                    c4,
+                  ],
+                );
+              }
+            },
           ),
           const SizedBox(height: 28),
           // Settlements Table
